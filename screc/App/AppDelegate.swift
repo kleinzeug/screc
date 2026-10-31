@@ -24,6 +24,11 @@ extension KeyboardShortcuts.Name {
     /// capture with everything that mode remembered, no picker, no menu.
     static let recordLast = Self("recordLast",
                                  default: .init(.zero, modifiers: [.command, .option]))
+    /// A second key for the same stop. ⌘⇧0 completes the 8/9/0 row, but Esc
+    /// is where the hand goes for "get me out of this" — and neither is
+    /// claimed by the system (macOS reserves ⌘⌥⎋ for Force Quit, not ⌘⎋).
+    static let stopRecordingEscape = Self("stopRecordingEscape",
+                                          default: .init(.escape, modifiers: [.command]))
 
     static let allRecordingShortcuts: [(name: Self, label: String)] = [
         (.recordFocusedWindow, "Focused Window"),
@@ -32,6 +37,7 @@ extension KeyboardShortcuts.Name {
         (.recordFullScreen, "Full Screen"),
         (.recordLast, "Repeat Last Capture"),
         (.stopRecording, "Stop recording"),
+        (.stopRecordingEscape, "Stop recording (alternate)"),
         (.pauseRecording, "Pause / Resume"),
     ]
 }
@@ -124,14 +130,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         // Stop is available regardless of how the recording was started, and
-        // doubles as an escape from a picker that is still open.
-        KeyboardShortcuts.onKeyUp(for: .stopRecording) { [weak self] in
-            guard let self else { return }
-            switch self.state.phase {
-            case .recording: self.state.stopRecording()
-            case .selecting: self.state.cancelSelection()
-            case .countdown: self.state.cancelCountdown()
-            case .idle, .finishing: break
+        // doubles as an escape from a picker or a countdown that is still
+        // open. Two keys, one behavior — binding both here rather than
+        // chaining them keeps either one working if the other is cleared.
+        for name in [KeyboardShortcuts.Name.stopRecording, .stopRecordingEscape] {
+            KeyboardShortcuts.onKeyUp(for: name) { [weak self] in
+                guard let self else { return }
+                switch self.state.phase {
+                case .recording: self.state.stopRecording()
+                case .selecting: self.state.cancelSelection()
+                case .countdown: self.state.cancelCountdown()
+                case .idle, .finishing: break
+                }
             }
         }
     }

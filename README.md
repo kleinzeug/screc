@@ -30,13 +30,14 @@ Global hotkeys, all rebindable in Settings:
 | ⌘⇧9 | Full Screen |
 | ⌘⌥⇧9 | Screen Region |
 | ⌘⌥0 | Repeat the last capture |
-| ⌘⇧0 | Stop recording |
+| ⌘⇧0 or ⌘⎋ | Stop recording |
 | ⌘⌥⇧0 | Pause / resume |
 
 Each mode hotkey starts from what that mode last recorded, so the second
 press of ⌘⌥⇧9 re-records the same region without asking. ⌘⌥0 does the same
 for whichever mode ran last, without picking one — the keyboard equivalent of
-right-clicking the menu-bar item.
+right-clicking the menu-bar item. Stop has two keys bound to it, and both also
+back out of an open picker or a running countdown.
 
 The menu keeps the last five output configurations you applied under **Recent
 Settings**, most recent first, so switching between (say) Medium MP4 and a GIF
