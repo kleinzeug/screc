@@ -29,10 +29,18 @@ Global hotkeys, all rebindable in Settings:
 | ⌘⌥⇧8 | Focused Window |
 | ⌘⇧9 | Full Screen |
 | ⌘⌥⇧9 | Screen Region |
+| ⌘⌥0 | Repeat the last capture |
 | ⌘⇧0 | Stop recording |
+| ⌘⌥⇧0 | Pause / resume |
 
 Each mode hotkey starts from what that mode last recorded, so the second
-press of ⌘⌥⇧9 re-records the same region without asking.
+press of ⌘⌥⇧9 re-records the same region without asking. ⌘⌥0 does the same
+for whichever mode ran last, without picking one — the keyboard equivalent of
+right-clicking the menu-bar item.
+
+The menu keeps the last five output configurations you applied under **Recent
+Settings**, most recent first, so switching between (say) Medium MP4 and a GIF
+preset is one click rather than a trip through the settings window.
 
 Output is live-encoded H.264/HEVC at your target bitrate, or GIF (auto-converted
 on stop, with an in-app frame editor for trimming frames). Recordings land in

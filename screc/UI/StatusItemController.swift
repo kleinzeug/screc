@@ -383,6 +383,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
                               action: #selector(openOnboarding)))
         }
         menu.addItem(item("Settings…", action: #selector(openSettings), key: ","))
+        addRecentSettings(to: menu)
         menu.addItem(item("About screc…", action: #selector(openAbout)))
         menu.addItem(.separator())
         // Quitting mid-recording is safe (the app delegate finalizes the file
@@ -567,6 +568,50 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         NSScreen.screens.first { $0.displayID == displayID }?.localizedName ?? "Display"
     }
 
+    /// Recently applied output configurations, most recent first, so moving
+    /// between (say) Medium MP4 and a GIF preset does not mean a round trip
+    /// through the settings window. Appears once there is a second config to
+    /// switch to; a submenu holding only the config you are already on would
+    /// be a menu entry that does nothing.
+    private func addRecentSettings(to menu: NSMenu) {
+        let entries = SettingsHistory.entries()
+        guard entries.count >= 2 else { return }
+        let parent = item("Recent Settings", action: nil)
+        let submenu = NSMenu()
+        submenu.autoenablesItems = false
+        let current = PresetLibrary.currentConfig
+        for (index, config) in entries.enumerated() {
+            let row = item("", action: #selector(applyRecentSettings(_:)))
+            row.attributedTitle = Self.recentSettingsTitle(
+                name: SettingsHistory.name(for: config),
+                summary: SettingsHistory.summary(for: config))
+            // The checkmark is what makes the list scannable: it says which
+            // one you are on without reading any of the numbers.
+            row.state = config == current ? .on : .off
+            row.representedObject = index
+            submenu.addItem(row)
+        }
+        parent.submenu = submenu
+        menu.addItem(parent)
+    }
+
+    /// Name on top, dimmed resolution/quality summary underneath — enough to
+    /// tell two GIF presets apart at a glance.
+    private static func recentSettingsTitle(name: String, summary: String) -> NSAttributedString {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.paragraphSpacingBefore = 1
+        let title = NSMutableAttributedString(
+            string: name,
+            attributes: [.font: NSFont.menuFont(ofSize: 0),
+                         .foregroundColor: NSColor.labelColor])
+        title.append(NSAttributedString(
+            string: "\n" + summary,
+            attributes: [.font: NSFont.menuFont(ofSize: NSFont.smallSystemFontSize),
+                         .foregroundColor: NSColor.secondaryLabelColor,
+                         .paragraphStyle: paragraph]))
+        return title
+    }
+
     private func item(_ title: String, action: Selector?, key: String = "") -> NSMenuItem {
         let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
         item.target = self
@@ -585,6 +630,17 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     @objc private func recordRegionRemembered() { state.recordRegionRemembered() }
     @objc private func recordPinnedRemembered() { state.recordSelectedWindowRemembered() }
     @objc private func recordFullScreenRemembered() { state.recordFullScreenRemembered() }
+
+    /// Recalling an entry re-applies it and bubbles it to the front, so the
+    /// pair you alternate between stays at the top of the list.
+    @objc private func applyRecentSettings(_ sender: NSMenuItem) {
+        guard let index = sender.representedObject as? Int else { return }
+        let entries = SettingsHistory.entries()
+        guard entries.indices.contains(index) else { return }
+        let config = entries[index]
+        PresetLibrary.setCurrent(config)
+        SettingsHistory.remember(config)
+    }
 
     @objc private func cancelSelection() { state.cancelSelection() }
 

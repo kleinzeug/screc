@@ -14,6 +14,7 @@ enum DefaultsKey {
     static let memoryDisplay = "memoryDisplay"
     static let currentRecordingConfig = "currentRecordingConfig"
     static let customPresets = "customPresets"
+    static let settingsHistory = "settingsHistory"
     static let storageChoice = "storageChoice"
     static let customStoragePath = "customStoragePath"
     static let customStorageBookmark = "customStorageBookmark"

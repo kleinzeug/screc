@@ -243,8 +243,14 @@ struct SettingsView: View {
         defaults.set(edited.showsKeyCombinations, forKey: DefaultsKey.showsKeyCombinations)
         defaults.set(edited.storageChoice, forKey: DefaultsKey.storageChoice)
         defaults.set(edited.fileNamePattern, forKey: DefaultsKey.fileNamePattern)
+        // Both sides of the change join the menu's Recent Settings list: the
+        // config being replaced is exactly the one you will want to go back
+        // to, and remembering only the new one would leave nothing to switch
+        // between after the first Apply.
+        SettingsHistory.remember(PresetLibrary.currentConfig)
         PresetLibrary.setCurrent(edited.config)
         PresetLibrary.persistCustom(edited.customPresets)
+        SettingsHistory.remember(edited.config)
 
         // Writes the path plus its security-scoped bookmark together.
         if let folder = pendingCustomFolder {

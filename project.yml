@@ -78,6 +78,9 @@ targets:
       - path: screc/Core/OutputSizing.swift
       - path: screc/Core/RecordingNames.swift
       - path: screc/Core/GIFTiming.swift
+      - path: screc/Core/SettingsHistory.swift
+      - path: screc/Core/RecordingPreset.swift
+      - path: screc/Core/DefaultsKey.swift
       - path: screc/UI/RectAdjust.swift
     settings:
       base:

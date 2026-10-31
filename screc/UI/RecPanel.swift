@@ -6,6 +6,15 @@ import SwiftUI
 /// never steals focus from the app about to be recorded.
 @MainActor
 enum RecPanel {
+    /// One step above the pickers' full-screen overlays. Both used to sit at
+    /// `.screenSaver`, where ordering is settled by whoever was ordered front
+    /// last — so an app activation landing after the panel appeared could put
+    /// the overlay back on top. A click aimed at REC then hit the overlay
+    /// *outside* the selection, which reads as "start a new selection" and
+    /// reset the region to the whole screen. A distinct level makes the
+    /// ordering absolute instead of racy.
+    static let level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
+
     static func make(width: Int, height: Int,
                      onRecord: @escaping () -> Void,
                      onCancel: @escaping () -> Void) -> NSPanel {
@@ -21,7 +30,7 @@ enum RecPanel {
                             backing: .buffered, defer: false)
         panel.contentView = hostingView
         panel.isFloatingPanel = true
-        panel.level = .screenSaver
+        panel.level = RecPanel.level
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true

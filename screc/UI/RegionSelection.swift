@@ -46,6 +46,10 @@ final class RegionSelectionController {
             }
             window.selectionView.onCommit = { [weak self] in self?.commit() }
             window.selectionView.onCancel = { [weak self] in self?.cancel() }
+            window.selectionView.isOverRecPanel = { [weak self] point in
+                guard let panel = self?.recPanel else { return false }
+                return NSMouseInRect(point, panel.frame, false)
+            }
             // Reopen on the remembered rect (converted back to AppKit's
             // bottom-left origin) so it can simply be confirmed or nudged.
             if let preload, preload.0 == screen.displayID {
@@ -182,7 +186,15 @@ private final class SelectionView: NSView {
     var onCancel: (() -> Void)?
     /// "Force Aspect Ratio" setting: width ÷ height, or nil.
     var forcedAspect: Double?
+    /// Does this screen point belong to the floating REC panel? The panel
+    /// sits a window level above, so its clicks never reach this view — but
+    /// if anything ever put the overlay on top again, a click aimed at REC
+    /// would land here *outside* the selection and reset it to the whole
+    /// screen. Swallowing those clicks makes that outcome impossible rather
+    /// than merely unlikely.
+    var isOverRecPanel: ((NSPoint) -> Bool)?
 
+    private var swallowingPanelClick = false
     private var creationStart: NSPoint?
     private var adjustDrag: RectDrag?
     private var lastDragPoint: NSPoint?
@@ -230,6 +242,7 @@ private final class SelectionView: NSView {
 
     func clearSelection() {
         selection = nil
+        swallowingPanelClick = false
         creationStart = nil
         adjustDrag = nil
         lastDragPoint = nil
@@ -242,6 +255,11 @@ private final class SelectionView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        if let screenPoint = window?.convertPoint(toScreen: event.locationInWindow),
+           isOverRecPanel?(screenPoint) == true {
+            swallowingPanelClick = true
+            return
+        }
         let point = convert(event.locationInWindow, from: nil)
         onDragBegan?()
         if let selection, let mode = RectDrag.hitTest(point: point, rect: selection) {
@@ -257,6 +275,7 @@ private final class SelectionView: NSView {
     }
 
     override func mouseDragged(with event: NSEvent) {
+        guard !swallowingPanelClick else { return }
         let point = convert(event.locationInWindow, from: nil)
         lastDragPoint = point
         if let drag = adjustDrag {
@@ -285,6 +304,10 @@ private final class SelectionView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        guard !swallowingPanelClick else {
+            swallowingPanelClick = false
+            return
+        }
         defer {
             creationStart = nil
             adjustDrag = nil

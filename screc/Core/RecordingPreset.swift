@@ -18,6 +18,16 @@ struct RecordingConfig: Codable, Equatable {
             case .gif: "GIF"
             }
         }
+
+        /// The codec alone, for places that are already tight on width —
+        /// the recent-settings summaries in the menu.
+        var shortLabel: String {
+            switch self {
+            case .mp4: "H.264"
+            case .hevc: "HEVC"
+            case .gif: "GIF"
+            }
+        }
     }
 
     var format: Format = .mp4

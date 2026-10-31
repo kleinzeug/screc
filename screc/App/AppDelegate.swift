@@ -13,18 +13,24 @@ extension KeyboardShortcuts.Name {
                                        default: .init(.nine, modifiers: [.command, .shift]))
     static let recordRegion = Self("recordRegion",
                                    default: .init(.nine, modifiers: [.command, .option, .shift]))
-    /// Completes the row: 8 starts window modes, 9 area modes, 0 stops.
+    /// Completes the row: 8 starts window modes, 9 area modes, 0 is the
+    /// start/stop pair.
     static let stopRecording = Self("stopRecording",
                                     default: .init(.zero, modifiers: [.command, .shift]))
     /// The ⌥ variant of stop, matching the ⌥-click on the status item.
     static let pauseRecording = Self("pauseRecording",
                                      default: .init(.zero, modifiers: [.command, .option, .shift]))
+    /// The right-click on the status item, as a hotkey: repeat the last
+    /// capture with everything that mode remembered, no picker, no menu.
+    static let recordLast = Self("recordLast",
+                                 default: .init(.zero, modifiers: [.command, .option]))
 
     static let allRecordingShortcuts: [(name: Self, label: String)] = [
         (.recordFocusedWindow, "Focused Window"),
         (.recordSelectedWindow, "Selected Window"),
         (.recordRegion, "Screen Region"),
         (.recordFullScreen, "Full Screen"),
+        (.recordLast, "Repeat Last Capture"),
         (.stopRecording, "Stop recording"),
         (.pauseRecording, "Pause / Resume"),
     ]
@@ -108,6 +114,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         bind(.recordSelectedWindow) { $0.recordSelectedWindowRemembered() }
         bind(.recordRegion) { $0.recordRegionRemembered() }
         bind(.recordFullScreen) { $0.recordFullScreenRemembered() }
+        // Same target as the primary (right-)click: whichever mode ran last,
+        // started straight away. Inherits the toggle semantics above, so the
+        // one key both starts and stops.
+        bind(.recordLast) { $0.recordDefault() }
 
         KeyboardShortcuts.onKeyUp(for: .pauseRecording) { [weak self] in
             self?.state.togglePause()
