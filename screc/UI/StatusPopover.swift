@@ -12,6 +12,13 @@ final class StatusPopover<Content: View> {
 
     var isShown: Bool { popover != nil }
 
+    /// The click that closed it, if that was one in screc itself.
+    private var closingClick: TimeInterval?
+
+    /// Whether it was open when this click came. One on the item's copy in the
+    /// menu bar of another display has closed it before the item hears of it.
+    func wasShown(at click: NSEvent) -> Bool { isShown || closingClick == click.timestamp }
+
     func show(_ content: Content, at rect: NSRect, of view: NSView) {
         close()
         let host = FirstClickHostingView(rootView: content)
@@ -34,6 +41,7 @@ final class StatusPopover<Content: View> {
             // The item handles its own clicks.
             NSEvent.addLocalMonitorForEvents(matching: clicks) { [weak self, weak view] event in
                 if let self, event.window !== view?.window, event.window !== self.host?.window {
+                    closingClick = event.timestamp
                     close()
                 }
                 return event

@@ -12,6 +12,7 @@ final class AgentPopover {
     init(agents: AgentController) { self.agents = agents }
 
     var isShown: Bool { popover.isShown }
+    func wasShown(at click: NSEvent) -> Bool { popover.wasShown(at: click) }
 
     func show(at rect: NSRect, of view: NSView) {
         close()

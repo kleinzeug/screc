@@ -195,8 +195,8 @@ final class AgentAccessTests: XCTestCase {
         let pairings = AgentPairings()
         let codex = pairings.pair(.codex), claude = pairings.pair(.claudeCode)
         XCTAssertNotEqual(codex, claude)
-        XCTAssertEqual(pairings.authenticate(codex), .codex)
-        XCTAssertEqual(pairings.authenticate(claude), .claudeCode)
+        XCTAssertEqual(pairings.authenticate(codex)?.tool, .codex)
+        XCTAssertEqual(pairings.authenticate(claude)?.tool, .claudeCode)
         for wrong in ["", "screc_", codex + "x", String(codex.dropLast()), AgentSecret.hash(codex)] {
             XCTAssertNil(pairings.authenticate(wrong))
         }
@@ -207,10 +207,10 @@ final class AgentAccessTests: XCTestCase {
         let first = pairings.pair(.codex), claude = pairings.pair(.claudeCode)
         let second = pairings.pair(.codex)
         XCTAssertNil(pairings.authenticate(first))
-        XCTAssertEqual(pairings.authenticate(second), .codex)
+        XCTAssertEqual(pairings.authenticate(second)?.tool, .codex)
         pairings.revoke(.codex)
         XCTAssertNil(pairings.authenticate(second))
-        XCTAssertEqual(pairings.authenticate(claude), .claudeCode, "the other is unaffected")
+        XCTAssertEqual(pairings.authenticate(claude)?.tool, .claudeCode, "the other is unaffected")
     }
 
     func testLastUseIsSavedOncePerMinute() {
@@ -229,6 +229,36 @@ final class AgentAccessTests: XCTestCase {
         XCTAssertEqual(counter.saves, 3)
     }
 
+    /// The save of a call that got in just before Disconnect must not come last.
+    func testARevokedTokenIsNotSavedAgain() {
+        final class Disk: @unchecked Sendable {
+            let lock = NSLock(), isSaving = DispatchSemaphore(value: 0)
+            var saves = 0, last: [AgentPairings.Pairing] = []
+            func save(_ pairings: [AgentPairings.Pairing]) {
+                let number = lock.withLock { saves += 1; return saves }
+                // The second is the one of `authenticate`: a slow one.
+                if number == 2 {
+                    isSaving.signal()
+                    Thread.sleep(forTimeInterval: 0.3)
+                }
+                lock.withLock { last = pairings }
+            }
+        }
+        let disk = Disk()
+        let pairings = AgentPairings { disk.save($0) }
+        let token = pairings.pair(.codex)
+        let used = expectation(description: "used")
+        Thread.detachNewThread {
+            _ = pairings.authenticate(token)
+            used.fulfill()
+        }
+        disk.isSaving.wait()
+        pairings.revoke(.codex)
+        XCTAssertEqual(disk.lock.withLock { disk.last }, [], "when revoke returns")
+        wait(for: [used], timeout: 5)
+        XCTAssertEqual(disk.last, [], "and afterwards")
+    }
+
     func testBearerHeader() {
         XCTAssertEqual(AgentPairings.bearerToken("Bearer abc"), "abc")
         XCTAssertEqual(AgentPairings.bearerToken("bearer  abc "), "abc")
@@ -237,38 +267,100 @@ final class AgentAccessTests: XCTestCase {
         XCTAssertNil(AgentPairings.bearerToken(nil))
     }
 
-    /// A stream can stay open longer than its address is good for.
-    func testDisconnectingAlsoReachesWhatHasRunOut() {
-        let tickets = AgentTickets()
-        let long = Date(timeIntervalSinceNow: -7200)
-        let live = AgentTickets.Target.live(.init(recordingID: "r", maxEdge: 1280, fps: 10))
-        let codex = tickets.issue(live, to: .codex, now: long)
-        let claude = tickets.issue(live, to: .claudeCode, now: long)
-        XCTAssertNil(tickets.ticket(codex.id))
-        // Clears away what has run out, which is not the same as taking it back.
-        _ = tickets.issue(live, to: .codex)
-        XCTAssertFalse(tickets.isRevoked(codex))
-        tickets.revoke(.codex)
-        XCTAssertTrue(tickets.isRevoked(codex))
-        XCTAssertFalse(tickets.isRevoked(claude))
-        XCTAssertFalse(tickets.isRevoked(tickets.issue(live, to: .codex)))
+    /// Both tools connected, and a call of each just let in.
+    private func connected() throws -> (AgentPairings, codex: AgentCaller, claude: AgentCaller) {
+        let pairings = AgentPairings()
+        return (pairings, try XCTUnwrap(pairings.authenticate(pairings.pair(.codex))),
+                try XCTUnwrap(pairings.authenticate(pairings.pair(.claudeCode))))
     }
 
-    func testTicketsExpireAndCanBeRevoked() {
-        let tickets = AgentTickets()
+    func testACallIsOverWhenItsToolIsDisconnectedOrSetUpAgain() throws {
+        let (pairings, codex, claude) = try connected()
+        XCTAssertTrue(pairings.isCurrent(codex))
+        XCTAssertEqual(AgentCaller(header: codex.header), codex)
+        for bad in ["", "codex", "codex x", "nobody 1", "codex 1 2"] {
+            XCTAssertNil(AgentCaller(header: bad), bad)
+        }
+        let again = pairings.pair(.codex)
+        XCTAssertFalse(pairings.isCurrent(codex))
+        let new = try XCTUnwrap(pairings.authenticate(again))
+        XCTAssertTrue(pairings.isCurrent(new))
+        pairings.revoke(.codex)
+        XCTAssertFalse(pairings.isCurrent(new))
+        XCTAssertFalse(pairings.isCurrent(codex))
+        XCTAssertTrue(pairings.isCurrent(claude), "the other is unaffected")
+        pairings.endAccesses()
+        XCTAssertFalse(pairings.isCurrent(claude))
+        XCTAssertNotNil(pairings.pairing(of: .claudeCode), "still connected")
+    }
+
+    /// `list_recordings` goes on reading files while the user disconnects.
+    func testATicketForACallThatIsOverOpensNothing() throws {
+        let (pairings, codex, claude) = try connected()
+        let tickets = AgentTickets(isCurrent: pairings.isCurrent)
+        let file = AgentTickets.Target.file(URL(fileURLWithPath: "/tmp/a.mp4"))
+        pairings.revoke(.codex)
+        let late = tickets.issue(file, to: codex)
+        XCTAssertNil(tickets.ticket(late.id))
+        XCTAssertTrue(tickets.isRevoked(late))
+        _ = pairings.authenticate(pairings.pair(.codex))
+        XCTAssertNil(tickets.ticket(late.id), "nor when the tool is connected again")
+        XCTAssertNotNil(tickets.ticket(tickets.issue(file, to: claude).id))
+    }
+
+    func testAWaitThatComesAfterDisconnectIsRefused() async throws {
+        let (pairings, codex, _) = try connected()
+        let log = AgentEventLog()
+        pairings.revoke(.codex)
+        log.revokeWaits(of: .codex)
+        log.append(type: "a", by: .user)
+        for cursor in [nil, "x-0"] {
+            do {
+                _ = try await log.wait(after: cursor, tool: .codex, timeout: .seconds(5),
+                                       isCurrent: { pairings.isCurrent(codex) })
+                XCTFail("it was let in")
+            } catch {
+                XCTAssertEqual(error as? AgentEventLog.WaitError, .revoked)
+            }
+        }
+        XCTAssertEqual(log.openWaits, 0)
+    }
+
+    /// A stream can stay open longer than its address is good for.
+    func testDisconnectingAlsoReachesWhatHasRunOut() throws {
+        let (pairings, codexCall, claudeCall) = try connected()
+        let tickets = AgentTickets(isCurrent: pairings.isCurrent)
+        let long = Date(timeIntervalSinceNow: -7200)
+        let live = AgentTickets.Target.live(.init(recordingID: "r", maxEdge: 1280, fps: 10))
+        let codex = tickets.issue(live, to: codexCall, now: long)
+        let claude = tickets.issue(live, to: claudeCall, now: long)
+        XCTAssertNil(tickets.ticket(codex.id))
+        // Clears away what has run out, which is not the same as taking it back.
+        _ = tickets.issue(live, to: codexCall)
+        XCTAssertFalse(tickets.isRevoked(codex))
+        pairings.revoke(.codex)
+        XCTAssertTrue(tickets.isRevoked(codex))
+        XCTAssertFalse(tickets.isRevoked(claude))
+        let again = try XCTUnwrap(pairings.authenticate(pairings.pair(.codex)))
+        XCTAssertFalse(tickets.isRevoked(tickets.issue(live, to: again)))
+    }
+
+    func testTicketsExpireAndCanBeRevoked() throws {
+        let (pairings, codexCall, claudeCall) = try connected()
+        let tickets = AgentTickets(isCurrent: pairings.isCurrent)
         let now = Date(timeIntervalSince1970: 1000)
         let file = AgentTickets.Target.file(URL(fileURLWithPath: "/tmp/a.mp4"))
-        let codex = tickets.issue(file, to: .codex, now: now)
-        let claude = tickets.issue(file, to: .claudeCode, now: now)
+        let codex = tickets.issue(file, to: codexCall, now: now)
+        let claude = tickets.issue(file, to: claudeCall, now: now)
         XCTAssertNotEqual(codex.id, claude.id)
         XCTAssertGreaterThanOrEqual(codex.id.count, 43)
         XCTAssertEqual(tickets.ticket(codex.id, now: now.addingTimeInterval(1799))?.target, file)
         XCTAssertNil(tickets.ticket(codex.id, now: now.addingTimeInterval(1800)))
         XCTAssertNil(tickets.ticket("invented", now: now))
-        tickets.revoke(.codex)
+        pairings.revoke(.codex)
         XCTAssertNil(tickets.ticket(codex.id, now: now))
         XCTAssertNotNil(tickets.ticket(claude.id, now: now))
-        tickets.revoke()
+        pairings.endAccesses()
         XCTAssertNil(tickets.ticket(claude.id, now: now))
     }
 }

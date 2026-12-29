@@ -191,8 +191,9 @@ const core = {
     const page = await watch(relay, link);
     const first = await ready(page);
     check('picture within 3 s of opening the page', first < 3000, `${Math.round(first)} ms`);
-    const frames = await advances(page, 2);
-    check('frame numbers advance', frames > 50 && frames < 70, `${frames} in 2 s`);
+    // At first it catches up with what came while it connected; how much depends on the browser.
+    const start = await advances(page, 2), frames = await advances(page, 2);
+    check('frame numbers advance', start > 50 && frames > 55 && frames < 65, `${frames} in 2 s, ${start} in the 2 s before`);
     const tones = await page.evaluate('viewer.tones()');
     const pitches = tones.map(tone => tone.hertz).sort((a, b) => a - b);
     check('both tones at the right pitch', Math.abs(pitches[0] - 440) < 5 && Math.abs(pitches[1] - 1000) < 5,

@@ -57,9 +57,13 @@ go live together.
 1. **Check first**, with the screen on and unlocked:
    - `tools/exclusion-check.swift` (how to run it is at the top of the file) prints
      `PASS` for all four modes. This is still open. Until it does, nothing may
-     claim that agents' cards are never recorded; the texts say "designed to be left
-     out". The app's own words (`AgentToolCatalog`, `agent-skill.md`) say "never
-     recorded" and have to be true or changed by then.
+     claim that agents' cards are never recorded; the texts, the app's own
+     included, say "designed to be left out".
+   - With two displays and *Displays have separate Spaces* switched on (System Settings ›
+     Desktop & Dock): start a recording with live streaming on, and click the link symbol
+     in the menu bar of the display you are **not** working on, then of the other one. Each
+     time ✓ appears and the recording goes on. The same with a right click (opens the
+     viewers) and with the ✨ of an agent. A click on the numbers stops, on both.
    - A real recording streamed to a second machine in another network, and to Safari
      and an iPhone. The tests cover Chrome and Firefox on one Mac.
    - `tools/live-e2e/run.mjs`, suites `core`, `page` and `app`, and `tools/agent-smoke.py`.

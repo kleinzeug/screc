@@ -86,6 +86,7 @@ final class LiveItem {
     // MARK: Popover
 
     var isPopoverShown: Bool { popover.isShown }
+    func wasPopoverShown(at click: NSEvent) -> Bool { popover.wasShown(at: click) }
 
     func showPopover(at rect: NSRect, of view: NSView) {
         guard let status else { return }

@@ -150,6 +150,7 @@ targets:
       - path: screc/Core/WindowReturn.swift
       - path: screc/Core/OutputSizing.swift
       - path: screc/Core/RecordingNames.swift
+      - path: screc/Core/RecordingMark.swift
       - path: screc/Core/GIFTiming.swift
       - path: screc/Core/SettingsHistory.swift
       - path: screc/Core/RecordingPreset.swift

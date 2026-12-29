@@ -34,6 +34,8 @@ enum DefaultsKey {
     static let agentInterfaceEnabled = "agentInterfaceEnabled"
     static let agentPort = "agentPort"
     static let agentPairings = "agentPairings"
+    /// When this Mac's screc began to mark its recordings (`RecordingMark`).
+    static let recordingsMarkedSince = "recordingsMarkedSince"
     static let liveStreamingEnabled = "liveStreamingEnabled"
     static let liveViewerLimit = "liveViewerLimit"
     static let liveStartsInQuality = "liveStartsInQuality"

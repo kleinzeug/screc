@@ -11,22 +11,26 @@ struct AgentToolResult: Sendable {
 final class AgentTools: Sendable {
     private let state: AppState
     private let store: RecordingStore
+    private let pairings: AgentPairings
     private let control: AgentControl
     let cards: AgentCardCenter
     let watching: AgentWatching
     let log = AgentEventLog()
-    let tickets = AgentTickets()
+    let tickets: AgentTickets
     let downloads: AgentDownloads
     private let streams: AgentLiveStreams
     private let frameNumbers = Mutex(AgentFrameNumbers())
     /// The status as last seen, for when the main actor is busy.
     private let lastStatus: Mutex<AgentJSON>
+    @MainActor private var isClosed = false
 
     @MainActor
-    init(state: AppState, store: RecordingStore, port: UInt16,
+    init(state: AppState, store: RecordingStore, pairings: AgentPairings, port: UInt16,
          lastCall: @escaping (AgentTool) -> Date?) {
         self.state = state
         self.store = store
+        self.pairings = pairings
+        tickets = AgentTickets(isCurrent: pairings.isCurrent)
         downloads = AgentDownloads(tickets: tickets, port: port)
         streams = AgentLiveStreams(tickets: tickets, port: port)
         control = AgentControl(state: state)
@@ -49,73 +53,102 @@ final class AgentTools: Sendable {
     /// Ends every wait and download and takes the cards away.
     @MainActor
     func close() {
+        isClosed = true
+        pairings.endAccesses()
         cards.close()
         log.revokeWaits()
-        tickets.revoke()
         streams.hangUp()
     }
 
-    /// Everything the tool has open.
+    /// Everything the tool has open. Its access has been taken back before.
     @MainActor
     func disconnect(_ tool: AgentTool) {
         cards.removeAll(of: tool)
         watching.disconnected(tool)
         log.revokeWaits(of: tool)
-        tickets.revoke(tool)
         streams.hangUp(on: tool)
     }
 
-    func call(_ name: AgentToolInfo.Name, _ arguments: AgentArguments, from tool: AgentTool,
+    func call(_ name: AgentToolInfo.Name, _ arguments: AgentArguments, from caller: AgentCaller,
               progress: @escaping AgentServer.Progress) async throws -> AgentToolResult {
+        let result = try await answer(name, arguments, caller, progress)
+        try check(caller)
+        return result
+    }
+
+    private static let disconnected = AgentCallError(
+        code: .disconnected, message: "The user has disconnected this tool in screc.")
+
+    private func check(_ caller: AgentCaller) throws {
+        guard pairings.isCurrent(caller) else { throw Self.disconnected }
+    }
+
+    private func answer(_ name: AgentToolInfo.Name, _ arguments: AgentArguments,
+                        _ caller: AgentCaller,
+                        _ progress: @escaping AgentServer.Progress) async throws -> AgentToolResult {
         switch name {
         case .getStatus: .init(json: await getStatus())
-        case .listTargets: .init(json: try await onMain { AgentTargets.json() })
-        case .listRecordings: .init(json: try await listRecordings(arguments, tool))
-        case .waitForEvent: .init(json: try await waitForEvent(arguments, tool, progress))
-        case .getFrame: try await getFrame(arguments, tool)
-        case .openLiveStream: .init(json: try await openLiveStream(arguments, tool))
-        case .startRecording: .init(json: try await start(arguments, tool))
-        case .controlRecording: .init(json: try await control(arguments, tool))
-        case .changeSettings: .init(json: try await change(arguments))
-        case .showCard: .init(json: try await showCard(arguments, tool))
+        case .listTargets: .init(json: try await onMain(caller) { AgentTargets.json() })
+        case .listRecordings: .init(json: try await listRecordings(arguments, caller))
+        case .waitForEvent: .init(json: try await waitForEvent(arguments, caller, progress))
+        case .getFrame: try await getFrame(arguments, caller)
+        case .openLiveStream: .init(json: try await openLiveStream(arguments, caller))
+        case .startRecording: .init(json: try await start(arguments, caller))
+        case .controlRecording: .init(json: try await control(arguments, caller))
+        case .changeSettings: .init(json: try await change(arguments, caller))
+        case .showCard: .init(json: try await showCard(arguments, caller))
         }
     }
 
     // MARK: - Commands
 
-    private func start(_ arguments: AgentArguments, _ tool: AgentTool) async throws -> AgentJSON {
+    private func start(_ arguments: AgentArguments, _ caller: AgentCaller) async throws -> AgentJSON {
         let request = try AgentStartRequest(arguments)
-        return try await onMain { self.control.start(request, from: tool) }.value.get()
+        return try await onMain(caller) { self.control.start(request, from: caller.tool) }.value.get()
     }
 
-    private func control(_ arguments: AgentArguments, _ tool: AgentTool) async throws -> AgentJSON {
+    private func control(_ arguments: AgentArguments, _ caller: AgentCaller) async throws -> AgentJSON {
         let action = arguments.string("action") ?? "", id = arguments.string("recording_id") ?? ""
         let requestID = arguments.string("request_id")
-        let answer = try await onMain {
-            self.control.control(action, recordingID: id, requestID: requestID, from: tool)
+        let answer = try await onMain(caller) {
+            self.control.control(action, recordingID: id, requestID: requestID, from: caller.tool)
         }.value.get()
         return .fields(["outcome": answer["outcome"], "status": await status()])
     }
 
-    private func change(_ arguments: AgentArguments) async throws -> AgentJSON {
-        try await onMain { Result { try self.control.change(arguments) } }.get()
+    private func change(_ arguments: AgentArguments,
+                        _ caller: AgentCaller) async throws -> AgentJSON {
+        try await onMain(caller) { Result { try self.control.change(arguments) } }.get()
     }
 
-    private func showCard(_ arguments: AgentArguments, _ tool: AgentTool) async throws -> AgentJSON {
+    private func showCard(_ arguments: AgentArguments,
+                          _ caller: AgentCaller) async throws -> AgentJSON {
         let change = AgentCards.Change(arguments)
-        let id = try await onMain { Result { try self.cards.show(change, from: tool) } }.get()
+        let id = try await onMain(caller) {
+            Result { try self.cards.show(change, from: caller.tool) }
+        }.get()
         return ["card_id": .string(id)]
     }
 
     /// Runs on the main actor, or not at all. While an alert there waits for
     /// the user, a command must not stay queued: it would take effect whenever
     /// the user answers, long after the agent has given up on it.
-    private func onMain<T: Sendable>(_ work: @escaping @MainActor () -> T) async throws -> T {
-        guard let result = await Self.onMain(within: .seconds(5), work) else {
+    ///
+    /// Disconnect happens on the main actor too. So one that comes first has
+    /// been heard of here, and nothing is done for that tool any more.
+    private func onMain<T: Sendable>(_ caller: AgentCaller,
+                                     _ work: @escaping @MainActor () -> T) async throws -> T {
+        let guarded: @MainActor () -> Result<T, AgentCallError> = {
+            guard !self.isClosed, self.pairings.isCurrent(caller) else {
+                return .failure(Self.disconnected)
+            }
+            return .success(work())
+        }
+        guard let result = await Self.onMain(within: .seconds(5), guarded) else {
             throw AgentCallError(code: .busy, message: "screc is waiting for the user to answer "
                 + "a question on screen. Nothing was done.", status: lastStatus.withLock { $0 })
         }
-        return result
+        return try result.get()
     }
 
     /// Nil if the main actor did not get to it in time. The work is then
@@ -193,7 +226,7 @@ final class AgentTools: Sendable {
                    fields: fields)
     }
 
-    private func waitForEvent(_ arguments: AgentArguments, _ tool: AgentTool,
+    private func waitForEvent(_ arguments: AgentArguments, _ caller: AgentCaller,
                               _ progress: @escaping AgentServer.Progress) async throws -> AgentJSON {
         let ticker = Task {
             while true {
@@ -205,23 +238,27 @@ final class AgentTools: Sendable {
         let batch: AgentEventLog.Batch
         do {
             batch = try await log.wait(after: arguments.string("cursor"),
-                                       types: arguments.strings("types").map(Set.init), tool: tool,
-                                       timeout: .seconds(arguments.int("timeout_s") ?? 1800))
+                                       types: arguments.strings("types").map(Set.init),
+                                       tool: caller.tool,
+                                       timeout: .seconds(arguments.int("timeout_s") ?? 1800),
+                                       isCurrent: { [pairings] in pairings.isCurrent(caller) })
         } catch AgentEventLog.WaitError.tooMany {
             throw AgentCallError(code: .tooManyWaits, message: "At most \(AgentEventLog.maxWaits) "
                 + "waits can be open at once. One is enough: it returns every event.")
         } catch AgentEventLog.WaitError.revoked {
-            throw AgentCallError(code: .disconnected,
-                                 message: "The user has disconnected this tool in screc.")
+            throw Self.disconnected
         }
         var events: [AgentJSON] = []
-        for event in batch.events { events.append(await json(event, for: tool)) }
+        for event in batch.events {
+            try check(caller)
+            events.append(await json(event, for: caller))
+        }
         return ["events": .array(events), "cursor": .string(batch.cursor),
                 "truncated": .bool(batch.truncated), "timed_out": .bool(batch.timedOut),
                 "status": await status()]
     }
 
-    private func json(_ event: AgentEvent, for tool: AgentTool) async -> AgentJSON {
+    private func json(_ event: AgentEvent, for caller: AgentCaller) async -> AgentJSON {
         var fields = event.fields
         fields["id"] = .string(event.id)
         fields["type"] = .string(event.type)
@@ -231,7 +268,7 @@ final class AgentTools: Sendable {
         if let file = event.file {
             fields["file"] = await json(AgentFiles.Entry(
                 fileID: file.fileID, recordingID: file.recordingID, url: file.url,
-                created: event.date), for: tool)
+                created: event.date), for: caller)
         }
         return .object(fields)
     }
@@ -260,11 +297,11 @@ final class AgentTools: Sendable {
     /// The menu bar shows who is looking before the picture leaves screc. If it
     /// cannot, there is no picture.
     private func getFrame(_ arguments: AgentArguments,
-                          _ tool: AgentTool) async throws -> AgentToolResult {
-        let source = try await onMain {
+                          _ caller: AgentCaller) async throws -> AgentToolResult {
+        let source = try await onMain(caller) {
             Result {
                 let source = try self.source()
-                self.watching.look(tool)
+                self.watching.look(caller.tool)
                 return source
             }
         }.get()
@@ -272,7 +309,7 @@ final class AgentTools: Sendable {
         let deadline = ContinuousClock.now + .seconds(3)
         while true {
             if let answer = try await picture(of: source, arguments) { return answer }
-            _ = try await onMain { Result { try self.source() } }.get()
+            _ = try await onMain(caller) { Result { try self.source() } }.get()
             guard ContinuousClock.now < deadline else {
                 throw AgentCallError(code: .unavailable, message: "The recording has no picture "
                     + "yet. Try again in a moment.")
@@ -313,11 +350,12 @@ final class AgentTools: Sendable {
         + "open at once."
 
     private func openLiveStream(_ arguments: AgentArguments,
-                                _ tool: AgentTool) async throws -> AgentJSON {
-        let recordingID = try await onMain {
+                                _ caller: AgentCaller) async throws -> AgentJSON {
+        let recordingID = try await onMain(caller) {
             Result {
                 let source = try self.source()
-                guard self.watching.openStreams(of: tool) < AgentLiveStreams.maxStreams else {
+                guard self.watching.openStreams(of: caller.tool) < AgentLiveStreams.maxStreams
+                else {
                     throw AgentCallError(code: .tooManyStreams, message: Self.tooManyStreams)
                 }
                 return source.recordingID
@@ -325,7 +363,7 @@ final class AgentTools: Sendable {
         }.get()
         let (url, expires) = streams.offer(.init(
             recordingID: recordingID, maxEdge: arguments.int("max_edge") ?? 1280,
-            fps: arguments.int("fps") ?? 10), to: tool)
+            fps: arguments.int("fps") ?? 10), to: caller)
         return ["url": .string(url), "format": "mjpeg",
                 "expires_at": .string(expires.formatted(.iso8601)),
                 "example": .string(AgentLiveStreams.example(url))]
@@ -372,33 +410,35 @@ final class AgentTools: Sendable {
 
     // MARK: - Files
 
-    private func json(_ entry: AgentFiles.Entry, for tool: AgentTool) async -> AgentJSON {
-        await AgentFiles.json(entry, downloadURL: downloads.url(for: entry.url, tool: tool))
+    private func json(_ entry: AgentFiles.Entry, for caller: AgentCaller) async -> AgentJSON {
+        await AgentFiles.json(entry, downloadURL: downloads.url(for: entry.url, caller: caller))
     }
 
     private func listRecordings(_ arguments: AgentArguments,
-                                _ tool: AgentTool) async throws -> AgentJSON {
+                                _ caller: AgentCaller) async throws -> AgentJSON {
         let fileID = arguments.string("file_id"), recordingID = arguments.string("recording_id")
-        let entries = try await onMain { self.files() }.filter {
+        let entries = try await onMain(caller) { self.files() }.filter {
             (fileID == nil || $0.fileID == fileID)
                 && (recordingID == nil || $0.recordingID == recordingID)
         }
         var files: [AgentJSON] = []
         for entry in entries.prefix(arguments.int("limit") ?? 10) {
-            files.append(await json(entry, for: tool))
+            try check(caller)
+            files.append(await json(entry, for: caller))
         }
         return ["files": .array(files)]
     }
 
-    /// The recent recordings and the older files in the storage folder.
+    /// The recent recordings and the older files in the storage folder, which can
+    /// be any folder of the user's: only what screc has recorded.
     @MainActor
     private func files() -> [AgentFiles.Entry] {
         store.validate()
-        return store.recordings.map {
+        return store.recordings.filter(store.isRecording).map {
             .init(fileID: $0.fileID ?? RecordingStore.fileID(for: $0.url),
                   recordingID: $0.recordingID, url: $0.url, created: $0.date,
                   recovered: $0.recovered == true)
-        } + store.olderRecordings().map {
+        } + store.olderRecordings().filter { RecordingMark.isRecording($0.url) }.map {
             .init(fileID: RecordingStore.fileID(for: $0.url), url: $0.url, created: $0.date)
         }
     }

@@ -137,9 +137,11 @@ final class AgentEventLog: Sendable {
 
     /// Returns as soon as there is something after the cursor. Throws
     /// `CancellationError` if the caller goes away and `WaitError.revoked` if
-    /// the tool may no longer listen.
+    /// the tool may no longer listen: `isCurrent` covers one whose call was let in
+    /// before `revokeWaits` and got here after it.
     func wait(after cursor: String?, types: Set<String>? = nil, tool: AgentTool,
-              timeout: Duration) async throws -> Batch {
+              timeout: Duration,
+              isCurrent: @escaping @Sendable () -> Bool = { true }) async throws -> Batch {
         let id = UUID()
         // Without a cursor: from here on.
         let start = try state.withLock { state -> String in
@@ -167,7 +169,7 @@ final class AgentEventLog: Sendable {
                     // Looking and parking in one step, so that no event can
                     // fall in between.
                     let answer: Wake? = state.withLock { state in
-                        guard state.waits[id] != nil else { return .revoked }
+                        guard state.waits[id] != nil, isCurrent() else { return .revoked }
                         let batch = read(&state, after: start, types: types, tool: tool)
                         if !batch.events.isEmpty || batch.truncated
                             || ContinuousClock.now >= deadline {
@@ -185,7 +187,7 @@ final class AgentEventLog: Sendable {
                 self.wake(id)
             }
             try Task.checkCancellation()
-            guard wake == .look else { throw WaitError.revoked }
+            guard wake == .look, isCurrent() else { throw WaitError.revoked }
             var batch = read(after: start, types: types, tool: tool)
             if !batch.events.isEmpty || batch.truncated { return batch }
             if ContinuousClock.now >= deadline {

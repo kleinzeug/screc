@@ -48,6 +48,7 @@ final class AgentHTTPListener: Sendable {
 
     private struct State {
         var connections: [ObjectIdentifier: Connection] = [:]
+        var owners: [ObjectIdentifier: AgentTool] = [:]
         var isStopped = false
     }
 
@@ -143,6 +144,16 @@ final class AgentHTTPListener: Sendable {
         }
     }
 
+    /// Closes the connections of a tool. Once this returns, nothing more is sent
+    /// on them, not even what was waiting to be. The queue never waits for the
+    /// main thread.
+    func hangUp(on tool: AgentTool) {
+        let open = state.withLock { state in
+            state.owners.filter { $0.value == tool }.keys.compactMap { state.connections[$0] }
+        }
+        queue.sync { open.forEach { $0.cut() } }
+    }
+
     var openConnections: Int { state.withLock { $0.connections.count } }
 
     private func accept(_ connection: NWConnection) {
@@ -156,9 +167,20 @@ final class AgentHTTPListener: Sendable {
             return true
         }
         guard accepted else { return connection.close() }
-        connection.run(handler) { [weak self] in
-            self?.state.withLock { $0.connections[id] = nil }
-        }
+        connection.run({ [weak self, handler] request in
+            var request = request
+            request.claim = { [weak self] tool in
+                self?.state.withLock { state in
+                    if state.connections[id] != nil { state.owners[id] = tool }
+                }
+            }
+            return await handler(request)
+        }, onEnd: { [weak self] in
+            self?.state.withLock { state in
+                state.connections[id] = nil
+                state.owners[id] = nil
+            }
+        })
     }
 
     /// Everything mutable is confined to `queue`.
@@ -198,6 +220,12 @@ final class AgentHTTPListener: Sendable {
                 connection.cancel()
                 ended()
             }
+        }
+
+        /// On the queue.
+        func cut() {
+            connection.forceCancel()
+            ended()
         }
 
         private func ended() {

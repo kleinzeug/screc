@@ -30,8 +30,8 @@ final class AgentLiveStreams: Sendable {
         self.port = port
     }
 
-    func offer(_ live: AgentTickets.Live, to tool: AgentTool) -> (url: String, expires: Date) {
-        let ticket = tickets.issue(.live(live), to: tool)
+    func offer(_ live: AgentTickets.Live, to caller: AgentCaller) -> (url: String, expires: Date) {
+        let ticket = tickets.issue(.live(live), to: caller)
         return ("http://127.0.0.1:\(port)\(Self.prefix)\(ticket.id)", ticket.expires)
     }
 
@@ -49,6 +49,8 @@ final class AgentLiveStreams: Sendable {
         let id = String(request.path.dropFirst(Self.prefix.count))
         guard let ticket = tickets.ticket(id), case .live(let live) = ticket.target
         else { return .text(404, "Not found. open_live_stream gives a new address.") }
+        // `begin` looks whether it is still good.
+        request.claim(ticket.tool)
         let engine: ScreenRecorderEngine
         switch await begin(ticket, live) {
         case .success(let started): engine = started

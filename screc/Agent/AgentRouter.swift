@@ -6,7 +6,7 @@ struct AgentRouter: Sendable {
     let port: UInt16
     let pairings: AgentPairings
     /// `/mcp`, with the tool the token belongs to.
-    let mcp: @Sendable (AgentHTTPRequest, AgentTool) async -> AgentHTTPResponse
+    let mcp: @Sendable (AgentHTTPRequest, AgentCaller) async -> AgentHTTPResponse
     /// `/files/…`, which has its own kind of permission.
     let files: @Sendable (AgentHTTPRequest) -> AgentHTTPResponse
     /// `/live/…`, likewise.
@@ -26,18 +26,24 @@ struct AgentRouter: Sendable {
         if request.path.hasPrefix(AgentDownloads.prefix) { return files(request) }
         if request.path.hasPrefix(AgentLiveStreams.prefix) { return await live(request) }
         guard let token = AgentPairings.bearerToken(request.header("authorization")),
-              let tool = pairings.authenticate(token)
-        else {
-            return .text(401, "Set up this connection in screc: Settings, AI Agents.",
-                         headers: ["WWW-Authenticate": "Bearer"])
-        }
+              let caller = pairings.authenticate(token)
+        else { return Self.unauthorized }
         #if DEBUG
         // Only these: the main actor may be busy, and the rest must not wait.
-        if request.path.hasPrefix("/debug/"), let response = await debug(request, tool) {
+        if request.path.hasPrefix("/debug/"), let response = await debug(request, caller.tool) {
             return response
         }
         #endif
         guard request.path == "/mcp" else { return .text(404, "Not found") }
-        return await mcp(request, tool)
+        // Claimed first, then checked: Disconnect takes the access away and then
+        // closes what is claimed, so it cannot slip through in between.
+        request.claim(caller.tool)
+        guard pairings.isCurrent(caller) else { return Self.unauthorized }
+        let response = await mcp(request, caller)
+        return pairings.isCurrent(caller) ? response : Self.unauthorized
     }
+
+    private static let unauthorized = AgentHTTPResponse.text(
+        401, "Set up this connection in screc: Settings, AI Agents.",
+        headers: ["WWW-Authenticate": "Bearer"])
 }

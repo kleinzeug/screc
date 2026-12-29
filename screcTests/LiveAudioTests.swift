@@ -50,9 +50,11 @@ final class LiveAudioTests: XCTestCase {
         XCTAssertEqual(level(left[30_000..<34_800], 440), 0.4, accuracy: 0.005)
         XCTAssertEqual(level(left[30_000..<34_800], 1000), 0.2, accuracy: 0.005)
         // Taking the first tone away leaves the second one, from exactly its start.
-        let rest = left.enumerated().map { index, value in
-            index < 4800 ? value
-                : value - Float(0.4 * sin(2 * .pi * 440 * Double(index - 4800) / 48_000))
+        // In small steps: older compilers give up on one long expression.
+        let rest = left.enumerated().map { (index: Int, value: Float) -> Float in
+            guard index >= 4800 else { return value }
+            let angle: Double = 2 * Double.pi * 440 * Double(index - 4800) / 48_000
+            return value - Float(0.4 * sin(angle))
         }
         XCTAssertEqual(rest.firstIndex { abs($0) > 0.002 }.map(Double.init) ?? 0, 24_010, accuracy: 5)
     }
@@ -198,7 +200,8 @@ final class LiveAudioTests: XCTestCase {
         XCTAssertTrue(mix(mixer, until: 80_000).left.allSatisfy { $0 == 0 })
         // After a long sleep it carries on from now.
         XCTAssertTrue(mixer.blocks(until: time(9_600_000)).isEmpty)
-        XCTAssertEqual(mixer.blocks(until: time(9_600_960)).map(\.position), [9_600_000 - 2880])
+        let positions: [Int64] = mixer.blocks(until: time(9_600_960)).map { Int64($0.position) }
+        XCTAssertEqual(positions, [9_597_120])
     }
 
     func testABlockWaitsOnlyForMissingTracks() {

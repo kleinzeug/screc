@@ -352,7 +352,7 @@ screc keeps no read position. The log holds the last 500 events in memory.
 | Codex 0.153.4 | Hard limit of 300 s by default (the documentation says 60); progress does not extend it. `tool_timeout_sec` does (330 s tested) | The setup sets 3600 |
 
 Hence `timeout_s` defaults to 1800 and is capped at 3300, below the 3600 s both setups
-configure. No wait longer than 330 s was tested; milestone 13 does that. A wait that is cut
+configure. Waits of 1863 s were tested in both (milestone 13). A wait that is cut
 off loses nothing: the cursor is unchanged.
 
 **Is the agent still waiting?** A pairing counts as *listening* while a wait is open and
@@ -771,7 +771,7 @@ with Haiku; Codex was driven through its app server without a model.
 
 **Not tested:** the panel's absence in real captures (displays were asleep); macOS 15 or 26;
 an interactive Claude session being woken by a background wait; a full Codex turn with a
-model; waits above 330 s; custom folders; sleep and wake; App Review.
+model; waits above 31 minutes; custom folders; sleep and wake; App Review.
 
 ---
 
@@ -1259,3 +1259,67 @@ installed ffmpeg:
 - After a disconnect or the end of the recording the symbol goes at once; otherwise it stays for 10 s.
 - ffmpeg holds one picture back until the next one arrives, which on a still screen is the repetition.
 - Not tested: streams of an hour or more, and a real screen as the source.
+
+### 13. End to end
+Done with four `claude -p` runs, all Haiku, `--strict-mcp-config`, a temporary MCP configuration with the timeout the setup
+writes, only the project's settings, and the shipped skill in an otherwise empty folder. Codex ran through `codex app-server`
+without a model, with its own `CODEX_HOME` and `HOME`. Hashes of the user's MCP entries, settings and skills in both tools were
+the same before and after.
+
+| Run | Task | Result |
+|---|---|---|
+| 1 | Wait for a recording, look at it, cut out five seconds, report with a card | Waited correctly, then the test's own list of allowed commands refused its shell loop; Claude said so in an `error` card. Not the skill's fault |
+| 2 | The same | Everything right: 5.0 s, 4.5 MB. **It never loaded the skill**, and its card was cut off |
+| 3 | `/screc`, a wait of 31 minutes, ask GIF or MP4, do it, look at the running recording, report | Everything right. The path was unreadable (`sandbox-exec`, `EPERM`), so it used the download. The card was cut off again |
+| 4 | Run 2's words, after the changes below | Loaded the skill by itself; card readable in full; 5.1 s, 2.3 MB |
+
+| Check | Result |
+|---|---|
+| Two waits at once while recording, event at the end | Claude Code (chose 3000 s; the task said "within the next 50 minutes") and Codex (3300 s) both got `clip.saved` after 1863 s. The default of 1800 s and the limit of 3300 s stay |
+| Memory of the app during them, every 30 s | 32.0 MB footprint in every sample, resident 85.2 to 85.4 MB. 42 to 50 MB while saving, asking and `get_frame`, 42 MB a minute later |
+| Codex: status, two waits, frame, card, download | all work, 0.1 to 0.2 s each |
+| After quitting | no listener |
+| T | 244 tests pass |
+| Full smoke test | 487 of 487. Two focus checks are not possible while the screen is locked |
+
+Changed because of it:
+- `show_card` and the skill now say that only questions are shown in full and other cards show two lines, about 80
+  characters, until the pointer is over them. Claude had put the result where nobody would see it.
+- The skill's description says to load it before using any screc tool. Without it Haiku managed with the tool descriptions and
+  the server's instructions alone.
+- The smoke test sets the ring buffer itself. It failed twice after the long run had left it on.
+
+Not tested: an interactive session being woken by a wait, a Codex turn with a model, other models than Haiku, waits longer
+than 31 minutes, `open_live_stream` and `start_recording` used by a model, a real screen, sleep and wake. The number 80 was
+written after run 4, which had read 90.
+
+### After the security review
+Findings 4, 5 and 8 of the review, the wording about cards, and a doubt about second displays. Every check named here failed on
+the build before the fix.
+
+| Finding | Before | Now |
+|---|---|---|
+| 4. Calls under way survive Disconnect | A list of 50 files was still delivered, with addresses. **A `start_recording` whose turn came after Disconnect started a recording**, and a card appeared | Smoke group `disconnect`: no answer, no recording, no card, connections closed, the other tool's untouched. New Setup the same |
+| 5. A revoked token is saved again | A unit test with a slow save reproduced it | An older state is never written over a newer one |
+| 8. Other people's videos are offered | Any `.mp4` and `.gif` in the folder, links too | Smoke group `foreign`: only screc's own |
+| Zone click through another window | Stopped the recording (simulated window) | Handled by zone. Whether AppKit delivers clicks that way is **not known** |
+
+- **One access per setup.** `AgentPairings` counts up when a tool is disconnected or set up again. Every call carries the number it
+  came in with (`AgentCaller`), and it is compared at each step: before any work on the main actor, for every file, ticket and
+  wait, and before the answer. Disconnect ends the access first and closes the connections second, and a call claims its
+  connection before it is checked, so nothing slips through between the two.
+- An open wait therefore no longer ends with the error `disconnected`: the connection is closed, and the next call gets a 401.
+- What was done before Disconnect stays: a recording or countdown the tool has started goes on.
+- **The mark** is an extended attribute, `app.screc.recording`. It survives renaming and moving, and is not on a file that takes a
+  recording's place. A copy keeps it if the program copies attributes. GIFs converted later get it if the movie has it, and
+  the frame editor keeps it.
+- **Recordings from before** have none. They count if they are older than the first launch of this version and either macOS's
+  quarantine attribute names screc as the writer (movies of the sandboxed app) or name and creation time fit the
+  standard pattern. Left out: older GIFs, and older recordings of the unsandboxed build, that have a name of the user's own
+  pattern, and copies that lost both.
+- On a volume without attributes, agents see a recording only while it is among the ten recent ones.
+- **Second display:** a window counts as the item's copy if it is at the top of another display and as wide as the item. The popover
+  opens at the original. The hands-on check is in `docs/RELEASING.md`.
+
+T: 259 tests pass. Smoke: 515 of 517 in the full run; the other two were the test's fault (its files dated July fell off the
+end of a list of 50) and pass since, with the same build and as many files. Release builds, without debug strings.

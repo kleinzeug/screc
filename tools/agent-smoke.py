@@ -16,6 +16,7 @@ import http.client
 import json
 import os
 import plistlib
+import re
 import secrets
 import signal
 import shutil
@@ -604,7 +605,7 @@ def test_cards(app):
         claude.ok("control_recording", {"action": "stop", "recording_id": started})
         wait_for(claude, cursor, "recording.finished")
         if not is_locked:
-            check("the frontmost app is still the same", frontmost() == front)
+            check("the frontmost app is still the same", frontmost() == front, (front, frontmost()))
         debug("off-and-on")
         time.sleep(1)
         until(get_status_works, "the port to be back", 5)
@@ -740,6 +741,8 @@ def test_reading(app):
         set(w) == {"window_id", "app", "title", "width", "height"} for w in targets["windows"]))
     check("screc's own windows are not offered", all(w["app"] != "screc" for w in targets["windows"]
           if not other_screc_running(app)))
+    # Whatever an earlier run has left.
+    client.ok("change_settings", {"preset": "small mp4", "ring_buffer_s": 0})
     before = {f["file_id"] for f in client.ok("list_recordings", {"limit": 50})["files"]}
     cursor = client.cursor()
     debug("user-record")
@@ -790,6 +793,7 @@ def other_screc_running(app):
 def test_waiting(app):
     app.launch()
     claude, codex = Client("claude-code", MODERN), Client("codex", LEGACY)
+    claude.ok("change_settings", {"preset": "small mp4", "ring_buffer_s": 0})
 
     # Both with the same JSON-RPC ID, as two clients that count from 1 have.
     waits = [in_background(c.ok, "wait_for_event", {"timeout_s": 20}, request_id=77, timeout=30)
@@ -851,10 +855,11 @@ def test_waiting(app):
     check("hanging up in the middle of the stream frees it too", True)
 
     # Revoking.
-    wait = in_background(codex.error, "wait_for_event", {}, timeout=30)
+    wait = codex.send("tools/call", {"name": "wait_for_event", "arguments": {}}, timeout=30)
     until(lambda: counters()["waits"] == 1, "the wait")
     debug("revoke?tool=codex")
-    check("disconnecting ends the wait", wait.result(5)["code"] == "disconnected")
+    check("disconnecting ends the wait, without an answer", in_flight(wait) is None)
+    check("and frees the waiter", counters()["waits"] == 0)
 
     # 90 s, while recording.
     ticks = []
@@ -1276,6 +1281,21 @@ def test_item(app):
         check(f"agents' zone, {name}: opens", item()["popover"] != [] and state(claude) == "recording")
         on_agent(**options)
         check(f"agents' zone, {name} again: closes", item()["popover"] == [] and state(claude) == "recording")
+    look(claude)
+    zone = agent_zone()
+    if debug(f"click-item?copy=1&x={(zone['from'] + zone['to']) / 2}") == b"one display\n":
+        print("  --   NOT VERIFIED, there is one display: a click on the item's copy")
+    else:
+        time.sleep(0.4)
+        check("a click on the zone of a copy: opens", item()["popover"] != [] and state(claude) == "recording")
+        debug(f"click-item?copy=1&x={(zone['from'] + zone['to']) / 2}")
+        time.sleep(0.4)
+        check("again: closes", item()["popover"] == [] and state(claude) == "recording")
+        debug(f"click-item?copy=1&x={item()['width'] - 8}")
+        until(lambda: state(claude) == "idle", "the end")
+        check("a click on the main zone of a copy stops", True)
+        record(claude)
+        look(claude)
     zone = agent_zone()
     click(zone["to"] - 0.5)
     check("its last point", item()["popover"] != [] and state(claude) == "recording")
@@ -1331,15 +1351,16 @@ def test_item(app):
     zone = agent_zone()
     click((zone["from"] + zone["to"]) / 2)
     check("its popover lists both", item()["popover"] == ["Claude Code is watching", "Agent Questions (1)"], item())
+    front = frontmost()
     debug("choose?answer")
     panel = json.loads(debug("panel"))
     check("which closes it", item()["popover"] == [] and state(claude) == "recording", panel)
-    front = frontmost()
     if not front or "loginwindow" in front:
         print("  --   NOT VERIFIED, the screen is locked: the card gets the keyboard")
     else:
         check("the card gets the keyboard", panel["is_key"] is True, panel)
-    check("without activating screc", panel["app_is_active"] is False, panel)
+        # `NSApp.isActive` is true by then (macOS 27.2), but nothing comes to the front.
+        check("the front app stays in front", frontmost() == front, (front, frontmost()))
     debug(f"answer-card?card_id={panel['cards'][0]}&button=OK")
     check("the keyboard is given back", json.loads(debug("panel"))["is_key"] is False)
 
@@ -1357,7 +1378,7 @@ def test_item(app):
     everything = json.loads(debug("render-item?describe=1&state=recording&viewers=12&waiting=3&link=ready&agent=watching"))
     children = everything["children"]
     check("all zones have a label and are buttons", [c["label"] for c in children] == [
-        "12 watching live, 3 waiting to be let in", "Copy live link", "Claude Code is watching",
+        "12 watching live, 3 waiting to be let in", "Copy live streaming link", "Claude Code is watching",
         "Stop recording"] and all(c["role"] == "AXButton" for c in children), children)
     check("their frames meet and cover the item", children[0]["from"] == 0
           and children[-1]["to"] == everything["width"]
@@ -1405,7 +1426,7 @@ def test_live(app):
     live(clear=1)
     assert live(clipboard=1) == "", "not a clipboard of its own"
     before = item()
-    check("off: no row in the menu", "Copy Live Link" not in before["menu"], before["menu"])
+    check("off: no row in the menu", "Copy Live Streaming Link" not in before["menu"], before["menu"])
     record(claude)
     plain = item()
     check("off: nothing to see while recording", plain["zones"] == [] and plain["children"] == [], plain)
@@ -1413,10 +1434,10 @@ def test_live(app):
 
     live(on=1)
     menu = item()["menu"]
-    row = menu.index("Copy Live Link")
+    row = menu.index("Copy Live Streaming Link")
     check("on: the row is between Start Recording and the recordings",
           menu.index("Start Recording") < row < menu.index("Recent Recordings")
-          and [t for t in menu if t != "Copy Live Link"][:row] == before["menu"][:row], menu)
+          and [t for t in menu if t != "Copy Live Streaming Link"][:row] == before["menu"][:row], menu)
     live(copy="permanent")
     permanent = live(clipboard=1)
     check("it copies the permanent link", permanent == live(permanent=1) and "#" in permanent)
@@ -1457,17 +1478,17 @@ def test_live(app):
     time.sleep(1)
     shown = item()
     check("recording, nobody there: the link and nothing else", names() == ["link"]
-          and shown["children"][0]["label"] == "Copy live link", shown)
+          and shown["children"][0]["label"] == "Copy live streaming link", shown)
     check("the item grows by the zone", shown["width"] - plain["width"] == 22, shown)
     live(clear=1)
     on("link", wait=0.2)
     link = live(clipboard=1)
     check("a click copies the link of this recording", "#" in link and link != permanent
           and state(claude) == "recording")
-    check("and shows it", item()["children"][0]["label"] == "Live link copied"
+    check("and shows it", item()["children"][0]["label"] == "Live streaming link copied"
           and item()["width"] == shown["width"], item())
     time.sleep(1.6)
-    check("for a moment", item()["children"][0]["label"].startswith("Copy live link"), item())
+    check("for a moment", item()["children"][0]["label"].startswith("Copy live streaming link"), item())
     time.sleep(4)
     shown = item()
     check("no relay for 5 s: says why", "no relay can be reached" in shown["children"][0]["label"]
@@ -1595,7 +1616,7 @@ def test_live(app):
     time.sleep(6)
     shown = item()
     check("Stop Sharing closes the links, and no relay is missed", shown["open_links"] == []
-          and shown["children"][0]["label"] == "Copy live link" and state(claude) == "recording"
+          and shown["children"][0]["label"] == "Copy live streaming link" and state(claude) == "recording"
           and popover() is None, shown)
     on("link")
     new = live(clipboard=1)
@@ -1609,7 +1630,7 @@ def test_live(app):
           and shown["children"] == [] and shown["width"] == plain["width"] and popover() is None
           and state(claude) == "recording", shown)
     stop(claude)
-    check("nor in the menu", "Copy Live Link" not in item()["menu"])
+    check("nor in the menu", "Copy Live Streaming Link" not in item()["menu"])
 
 
 class Reader:
@@ -1680,6 +1701,149 @@ def encoders(count):
         return True
     except TimeoutError:
         return False
+
+
+def in_flight(connection):
+    """What a call that was under way has brought: its text, or None if screc hung up."""
+    try:
+        return connection.getresponse().read().decode() or None
+    except (ConnectionError, http.client.HTTPException):
+        return None
+    finally:
+        connection.close()
+
+
+def test_disconnect(app):
+    """After Disconnect a tool gets nothing more, whatever it had under way."""
+    app.launch()
+    claude, codex = Client(), Client("codex", LEGACY)
+    claude.ok("change_settings", {"preset": "small mp4", "ring_buffer_s": 0})
+    cursor = claude.cursor()
+    record(claude)
+    time.sleep(3)
+    stop(claude)
+    file = wait_for(claude, cursor, "recording.finished")[0]["file"]
+    folder = os.path.dirname(file["path"])
+    copies = [os.path.join(folder, f"smoke-copy-{number}.mp4") for number in range(49)]
+    try:
+        for copy in copies:
+            subprocess.run(["cp", "-p", file["path"], copy], check=True)
+        for name, command in (("Disconnect", "revoke?tool=codex"), ("New Setup", "setup?tool=codex")):
+            started = time.monotonic()
+            count = len(codex.ok("list_recordings", {"limit": 50})["files"])
+            whole = time.monotonic() - started
+            check(f"{name}: enough files to be slow", count == 50 and whole > 0.05, (count, whole))
+            connection = codex.send("tools/call", {"name": "list_recordings", "arguments": {"limit": 50}})
+            time.sleep(whole / 4)
+            answer = debug(command).decode()
+            late = in_flight(connection)
+            check(f"{name}: a list under way brings nothing", late is None, (late or "")[:80])
+            status = http_request("POST", "/mcp", {"Authorization": f"Bearer {TOKENS['codex']}"}, b"{}")[0]
+            check(f"{name}: the old token is refused", status == 401, status)
+            if name == "New Setup":
+                old = TOKENS["codex"]
+                TOKENS["codex"] = re.search(r"screc_[A-Za-z0-9_-]{40,}", answer)[0]
+                check("New Setup: the new token works", codex.ok("get_status")["cursor"])
+                TOKENS["codex"] = old
+            app.quit()
+            app.launch()
+    finally:
+        for copy in copies:
+            if os.path.exists(copy):
+                os.remove(copy)
+
+    # Everything that can be open.
+    url = codex.ok("list_recordings", {"limit": 1})["files"][0]["download_url"]
+    wait = codex.send("tools/call", {"name": "wait_for_event", "arguments": {}}, timeout=30)
+    streaming, response = codex.open("tools/call", {
+        "name": "wait_for_event", "arguments": {}, "_meta": {"progressToken": "p"}}, timeout=30)
+    response.readline()
+    others = claude.send("tools/call", {"name": "wait_for_event", "arguments": {}}, timeout=30)
+    until(lambda: counters()["waits"] == 3, "three waits")
+    before = counters()["connections"]
+    started = time.monotonic()
+    debug("revoke?tool=codex")
+    check("a wait ends without an answer", in_flight(wait) is None)
+    try:
+        rest = response.read()
+    except (ConnectionError, http.client.HTTPException):
+        rest = b""
+    streaming.close()
+    check("so does one with progress", b"result" not in rest and b"error" not in rest, rest[-200:])
+    check("at once", time.monotonic() - started < 1)
+    now = counters()
+    check("the connections are closed, the other tool's is not",
+          now["connections"] == before - 2 and now["waits"] == 1, (before, now))
+    others.close()
+    check("a file address is void", http_request("GET", url[url.index("/files/"):], {"Authorization": None})[0] == 404)
+    app.quit()
+
+    # A command that got in before Disconnect, but whose turn comes after it.
+    app.launch()
+    debug("block?s=2")
+    time.sleep(0.3)
+    revoking = in_background(debug, "revoke?tool=codex")
+    time.sleep(0.4)
+    late = codex.send("tools/call", {"name": "start_recording", "arguments": {"mode": "display"}})
+    card = codex.send("tools/call", {"name": "show_card", "arguments": {"state": "working", "title": "?"}})
+    revoking.result(10)
+    check("a command under way brings nothing", in_flight(late) is None)
+    check("nor does a card", in_flight(card) is None)
+    time.sleep(0.5)
+    check("and nothing was started", state(claude) == "idle", state(claude))
+    check("and no card is shown", json.loads(debug("panel"))["cards"] == [])
+    if state(claude) != "idle":
+        debug("user-stop")
+        time.sleep(1)
+
+
+def test_foreign(app):
+    """Only what screc has recorded, wherever it is stored."""
+    app.launch()
+    claude = Client()
+    claude.ok("change_settings", {"preset": "small mp4", "ring_buffer_s": 0})
+    cursor = claude.cursor()
+    record(claude)
+    time.sleep(3)
+    stop(claude)
+    file = wait_for(claude, cursor, "recording.finished")[0]["file"]
+    folder = os.path.dirname(file["path"])
+    today = time.strftime("%Y%m%d-%H%M%S")
+    names = ["smoke-foreign.mp4", "smoke-foreign.gif", f"screc-{today}-9.mp4", "screc-20200101-120000.mp4",
+             "smoke-link.mp4", "smoke-renamed.mp4", "smoke-old.mp4", "screc-20260729-120000.mp4"]
+    foreign, own = names[:5], names[5:]
+    try:
+        for name in foreign[:4]:
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=d=1",
+                            os.path.join(folder, name)], check=True)
+        os.symlink(os.path.join(folder, foreign[0]), os.path.join(folder, foreign[4]))
+        subprocess.run(["cp", "-p", file["path"], os.path.join(folder, own[0])], check=True)
+        # As an older screc has left them: without a mark of its own, but with the one macOS gives
+        # to everything a sandboxed app writes, or with nothing but the name.
+        for name in own[1:]:
+            path = os.path.join(folder, name)
+            with open(file["path"], "rb") as source, open(path, "wb") as copy:
+                copy.write(source.read())
+            # Also moves the creation back, which stays when the change is new again: the list
+            # has the 50 newest.
+            subprocess.run(["touch", "-t", "202607291201", path], check=True)
+            os.utime(path)
+        subprocess.run(["xattr", "-w", "com.apple.quarantine", "0086;00000000;screc;",
+                        os.path.join(folder, own[1])], check=True)
+        listed = {f["name"] for f in claude.ok("list_recordings", {"limit": 50})["files"]}
+        for name in foreign:
+            check(f"not offered: {name.replace(today, 'NOW')}", name not in listed)
+        for name in own + [file["name"]]:
+            check(f"offered: {name.replace(today, 'NOW')}", name in listed, sorted(listed))
+        # The file of a recent recording, replaced by another one.
+        os.remove(file["path"])
+        os.rename(os.path.join(folder, foreign[0]), file["path"])
+        listed = {f["name"] for f in claude.ok("list_recordings", {"limit": 50})["files"]}
+        check("not offered: another file in a recording's place", file["name"] not in listed)
+    finally:
+        for name in names:
+            if os.path.lexists(os.path.join(folder, name)):
+                os.remove(os.path.join(folder, name))
 
 
 def test_stream(app):
@@ -1869,7 +2033,8 @@ TESTS = {"off": test_off, "access": test_access, "protocol": test_protocol,
          "switching": test_switching, "reading": test_reading, "waiting": test_waiting,
          "control": test_control, "targets": test_targets, "downloads": test_downloads,
          "cards": test_cards, "setup": test_setup, "frames": test_frames, "item": test_item,
-         "live": test_live, "stream": test_stream}
+         "live": test_live, "stream": test_stream, "disconnect": test_disconnect,
+         "foreign": test_foreign}
 
 
 def main():

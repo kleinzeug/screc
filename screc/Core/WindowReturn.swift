@@ -17,7 +17,7 @@ final class WindowReturn {
     }
 
     /// Replaces a lookup still running. `resume` is called after `apply` if the capture
-    /// has been waiting for this, and has to check whether somebody paused it.
+    /// has been waiting for this. Somebody may have paused it by then.
     func start<Target>(wasGone: Bool, find: @escaping () async -> Target?,
                        apply: @escaping (Target) -> Void, resume: @escaping () -> Void) {
         task?.cancel()

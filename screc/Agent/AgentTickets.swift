@@ -18,66 +18,54 @@ final class AgentTickets: Sendable {
 
     struct Ticket: Equatable, Sendable {
         var id: String
-        var tool: AgentTool
+        var caller: AgentCaller
         var target: Target
         var expires: Date
-        fileprivate var revocations: Int
-    }
-
-    private struct State {
-        var tickets: [String: Ticket] = [:]
-        /// How often everything of a tool has been taken back.
-        var revocations: [AgentTool: Int] = [:]
+        var tool: AgentTool { caller.tool }
     }
 
     static let lifetime: TimeInterval = 30 * 60
     /// Per tool. Listing recordings over and over must not pile them up.
     static let maxTickets = 500
 
-    private let state = Mutex(State())
+    private let tickets = Mutex<[String: Ticket]>([:])
+    private let isCurrent: @Sendable (AgentCaller) -> Bool
 
-    func issue(_ target: Target, to tool: AgentTool, now: Date = Date()) -> Ticket {
-        state.withLock { state in
-            let ticket = Ticket(id: AgentSecret.make(), tool: tool, target: target,
-                                expires: now.addingTimeInterval(Self.lifetime),
-                                revocations: state.revocations[tool, default: 0])
-            state.tickets = state.tickets.filter { $0.value.expires > now }
-            let own = state.tickets.values.filter { $0.tool == tool }
+    /// `isCurrent`: whether what a tool was given is still good. Asked at every
+    /// use, so a ticket made for a call that Disconnect has overtaken opens
+    /// nothing.
+    init(isCurrent: @escaping @Sendable (AgentCaller) -> Bool) { self.isCurrent = isCurrent }
+
+    func issue(_ target: Target, to caller: AgentCaller, now: Date = Date()) -> Ticket {
+        tickets.withLock { tickets in
+            let ticket = Ticket(id: AgentSecret.make(), caller: caller, target: target,
+                                expires: now.addingTimeInterval(Self.lifetime))
+            tickets = tickets.filter { $0.value.expires > now && isCurrent($0.value.caller) }
+            let own = tickets.values.filter { $0.tool == caller.tool }
             if own.count >= Self.maxTickets,
                let oldest = own.min(by: { $0.expires < $1.expires }) {
-                state.tickets[oldest.id] = nil
+                tickets[oldest.id] = nil
             }
-            state.tickets[ticket.id] = ticket
+            tickets[ticket.id] = ticket
             return ticket
         }
     }
 
     func ticket(_ id: String, now: Date = Date()) -> Ticket? {
-        state.withLock { $0.tickets[id] }.flatMap { $0.expires > now ? $0 : nil }
+        tickets.withLock { $0[id] }.flatMap { $0.expires > now && isCurrent($0.caller) ? $0 : nil }
     }
 
     /// Taken back, as opposed to run out. Also true long after it has run out:
     /// a stream can stay open for hours.
-    func isRevoked(_ ticket: Ticket) -> Bool {
-        state.withLock { $0.revocations[ticket.tool, default: 0] } != ticket.revocations
-    }
+    func isRevoked(_ ticket: Ticket) -> Bool { !isCurrent(ticket.caller) }
 
     #if DEBUG
     func expireAll() {
-        state.withLock { state in state.tickets = state.tickets.mapValues {
+        tickets.withLock { $0 = $0.mapValues {
             var ticket = $0
             ticket.expires = .distantPast
             return ticket
         } }
     }
     #endif
-
-    func revoke(_ tool: AgentTool? = nil) {
-        state.withLock { state in
-            for tool in tool.map({ [$0] }) ?? AgentTool.allCases {
-                state.revocations[tool, default: 0] += 1
-                state.tickets = state.tickets.filter { $0.value.tool != tool }
-            }
-        }
-    }
 }

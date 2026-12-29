@@ -6,10 +6,11 @@ import MCP
 final class AgentServer: Sendable {
     /// Reports that a call is still being worked on.
     typealias Progress = @Sendable (_ message: String) async throws -> Void
-    typealias Call = @Sendable (AgentToolInfo.Name, AgentArguments, AgentTool, @escaping Progress)
+    typealias Call = @Sendable (AgentToolInfo.Name, AgentArguments, AgentCaller, @escaping Progress)
         async throws -> AgentToolResult
 
     /// Set by us on the request handed to the SDK, never taken from a client.
+    /// `<tool> <access>`.
     private static let toolHeader = "X-Screc-Tool"
 
     private let server: Server
@@ -35,14 +36,14 @@ final class AgentServer: Sendable {
     private static func run(_ info: AgentToolInfo, _ arguments: [String: Value],
                             _ context: Server.HandlerContext,
                             _ call: Call) async throws -> CallTool.Result {
-        guard let name = context.httpRequest?.value(forHeader: toolHeader),
-              let tool = AgentTool(rawValue: name)
+        guard let caller = context.httpRequest?.value(forHeader: toolHeader)
+            .flatMap(AgentCaller.init(header:))
         else { throw MCPError.invalidRequest("Unknown caller") }
         do {
             let arguments = try AgentArguments(arguments.mapValues(agentJSON),
                                                schema: info.inputSchema)
             let steps = StepCounter()
-            return result(of: try await call(info.name, arguments, tool) { message in
+            return result(of: try await call(info.name, arguments, caller) { message in
                 try await context.reportProgress(await steps.next(), message: message)
             })
         } catch let error as AgentArgumentError {
@@ -55,12 +56,12 @@ final class AgentServer: Sendable {
 
     func stop() async { await server.stop() }
 
-    func handle(_ request: AgentHTTPRequest, from tool: AgentTool) async -> AgentHTTPResponse {
+    func handle(_ request: AgentHTTPRequest, from caller: AgentCaller) async -> AgentHTTPResponse {
         var headers: [String: String] = [:]
         for (name, value) in request.headers {
             headers[name] = headers[name].map { "\($0), \(value)" } ?? value
         }
-        headers[Self.toolHeader.lowercased()] = tool.rawValue
+        headers[Self.toolHeader.lowercased()] = caller.header
         let response = await transport.handleRequest(HTTPRequest(
             method: request.method, headers: headers, body: request.body, path: request.path))
         let body: AgentHTTPResponse.Body = switch response.body {

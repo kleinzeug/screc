@@ -503,7 +503,7 @@ final class AppState: ObservableObject {
         guard isPaused != wasPaused else { return }
         if isPaused {
             engine.pause()
-        } else if !windowReturn.isPending {
+        } else {
             engine.resume()
         }
         // Instant feedback; the engine's 1 Hz stats tick confirms right after.
@@ -867,7 +867,7 @@ final class AppState: ObservableObject {
                                                loopForever: params.loop,
                                                dither: params.dither,
                                                onProgress: progressSink())
-                store.add(gifURL)
+                store.add(gifURL, convertedFrom: movieURL)
             } catch {
                 presentError(error, title: "GIF conversion failed")
             }
@@ -1132,10 +1132,9 @@ final class AppState: ObservableObject {
         currentPinnedDisplayID = Self.screenContaining(frame)?.displayID ?? currentPinnedDisplayID
         passepartout?.update(hole: Self.pinnedHole(windowFrame: frame,
                                                    norm: selection.normalizedRect))
-        // The engine resumes once it has been pointed at the window, and a pause by
-        // command survives that.
+        // Until the engine has been pointed at the window the recording is paused, and
+        // says so.
         retargetPinned(wasGone: true)
-        setPause { $0.pinnedWindowGone = false }
     }
 
     private func retargetPinned(wasGone: Bool) {
@@ -1154,9 +1153,9 @@ final class AppState: ObservableObject {
             guard self?.engine === engine, self?.phase == .recording else { return }
             engine.retarget(window: target.window, display: target.display, sourceRect: target.sourceRect)
         }, resume: { [weak self] in
-            guard let self, self.engine === engine, phase == .recording, !isUserPaused, !pinnedWindowGone
-            else { return }
-            engine.resume()
+            // A pause by command survives this.
+            guard let self, self.engine === engine else { return }
+            setPause { $0.pinnedWindowGone = false }
         })
     }
 

@@ -382,6 +382,18 @@ final class LiveProtocolTests: XCTestCase {
         XCTAssertEqual(live.viewers.map(\.peer), [peer + 1])
     }
 
+    /// Two tabs of one browser that say hello at the same time.
+    func testOneVisitorIsNeverConnectedTwice() throws {
+        live.viewerLimit = 1
+        let ada = visitor(.recording), sessions = [LiveToken.random(), .random()]
+        let peers = try sessions.map { try XCTUnwrap(createdPeer(hello(ada, $0))) }
+        let nonce = try XCTUnwrap(nonce(live.offerReady(peers[0], sdp: "offer", at: now)))
+        _ = live.receive(.answer(session: sessions[0], nonce: nonce, sdp: "a"), from: ada, at: now)
+        XCTAssertEqual(try answer(ada, sessions[1], peers[1]), [.closePeer(peers[0], .replaced)])
+        XCTAssertEqual(live.peerConnected(peers[0], at: now), [], "too late, it is closed")
+        XCTAssertEqual(live.viewers.map(\.peer), [peers[1]])
+    }
+
     /// Whoever has the link can store hellos and send them again, now or in a later recording.
     func testOldHellosDisturbNobodyWhoIsWatching() throws {
         let ada = visitor(), stored = (0..<40).map { _ in LiveToken.random() }

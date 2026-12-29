@@ -133,6 +133,8 @@ final class RecordingStore {
             choice=\(Prefs.storageChoice, privacy: .public) \
             dir=\(Self.directory.path, privacy: .public)
             """)
+        // Before there can be a new recording.
+        _ = RecordingMark.since
         purgePreBootFootage()
         purgePreBootRecordings()
         load()
@@ -247,8 +249,22 @@ final class RecordingStore {
             .map { String(format: "%02x", $0) }.joined()
     }
 
+    /// Whether screc has recorded what is in the file now. An entry alone does
+    /// not say so: the list also has GIFs made from other videos, and the user
+    /// can put another file in a recording's place.
+    func isRecording(_ entry: Recording) -> Bool {
+        if RecordingMark.isRecording(entry.url) { return true }
+        return (entry.recordingID != nil || entry.recovered == true)
+            && entry.fileID == Self.fileID(for: entry.url)
+    }
+
+    /// `source`: the movie a GIF was made from later on.
     @discardableResult
-    func add(_ url: URL, recovered: Bool = false, recordingID: String? = nil) -> RecordingEvent.File {
+    func add(_ url: URL, recovered: Bool = false, recordingID: String? = nil,
+             convertedFrom source: URL? = nil) -> RecordingEvent.File {
+        if recovered || recordingID != nil || source.map({ RecordingMark.isRecording($0) }) == true {
+            RecordingMark.set(on: url)
+        }
         let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
         let bytes = (attributes?[.size] as? NSNumber)?.int64Value ?? 0
         let fileID = Self.fileID(for: url)

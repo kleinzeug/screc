@@ -71,10 +71,12 @@ final class AgentController: ObservableObject {
     /// The setup to paste into a terminal. A tool that was connected needs it
     /// again: its token changes.
     func connect(_ tool: AgentTool) -> String {
-        tools?.disconnect(tool)
+        // The old token first: until it is gone, more could come in with it.
+        let token = pairings.pair(tool)
+        endAccess(of: tool)
         disconnected.remove(tool)
         let setup = AgentSetupText(skill: AgentSetupText.bundledSkill, port: Prefs.agentPort)
-            .setup(for: tool, token: pairings.pair(tool))
+            .setup(for: tool, token: token)
         setups[tool] = setup
         return setup
     }
@@ -101,11 +103,18 @@ final class AgentController: ObservableObject {
         }
     }
 
-    /// Takes everything away from a tool at once.
+    /// Takes everything away from a tool at once: once this returns, it gets no
+    /// answer, address or event any more, and no command of its is carried out.
     func disconnect(_ tool: AgentTool) {
         pairings.revoke(tool)
         setups[tool] = nil
         disconnected.insert(tool)
+        endAccess(of: tool)
+    }
+
+    /// What was begun with a token that is no longer good.
+    private func endAccess(of tool: AgentTool) {
+        listener?.hangUp(on: tool)
         tools?.disconnect(tool)
     }
 
@@ -114,7 +123,7 @@ final class AgentController: ObservableObject {
         status = .starting
         let port = Prefs.agentPort
         do {
-            let tools = AgentTools(state: state, store: store, port: port,
+            let tools = AgentTools(state: state, store: store, pairings: pairings, port: port,
                                    lastCall: { [pairings] in pairings.pairing(of: $0)?.lastUsed })
             let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
                 as? String ?? "0"

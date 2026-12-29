@@ -7,6 +7,9 @@ struct AgentHTTPRequest: Sendable, Equatable {
     /// In order; names lowercased.
     var headers: [(name: String, value: String)] = []
     var body = Data()
+    /// Tells the connection whose it is, so that it can be closed when that
+    /// tool is disconnected.
+    var claim: @Sendable (AgentTool) -> Void = { _ in }
 
     var path: String { String(target.prefix { $0 != "?" }) }
 

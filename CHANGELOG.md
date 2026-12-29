@@ -32,8 +32,8 @@ All notable changes to screc. Versions follow [semantic versioning](https://semv
   a recording is finished and work with the file. It can also look at what is
   being recorded, or follow it live; ✨ in the menu-bar item shows that, and a
   click on it names the tool and offers *Disconnect*. And it can show you cards
-  with its progress, its questions and its results, designed to stay out of
-  screc's recordings. What a tool reads, it sends to its provider (Anthropic or
+  with its progress, its questions and its results, designed to be left
+  out of screc's recordings. What a tool reads, it sends to its provider (Anthropic or
   OpenAI).
 - **Recordings survive a crash.** Footage is written in a form that is readable
   at any moment; whatever a crash leaves behind is put together at the next

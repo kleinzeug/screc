@@ -7,6 +7,7 @@ import Foundation
 ///
 ///   -liveRelays <url,…>     instead of the built-in table
 ///   -liveBind <address>     peers use this address only, and no STUN server
+///   -livePage <url>         links lead there, for example to a server on this Mac
 ///   -liveTestRecord YES     starts a recording two seconds after launch
 ///   -liveTestServer <url>   asks there for commands ten times a second
 @MainActor

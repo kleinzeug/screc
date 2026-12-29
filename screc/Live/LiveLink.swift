@@ -18,7 +18,14 @@ struct LiveLink: Sendable {
     }
 
     static let version: UInt8 = 1
-    static let page = "https://screc.app/live/"
+    private static let publishedPage = "https://screc.app/live/"
+    static var page: String {
+        #if DEBUG
+        // -livePage <url>: to try the page before it is published.
+        if let page = UserDefaults.standard.string(forKey: "livePage") { return page }
+        #endif
+        return publishedPage
+    }
     static let secretLength = 16
     /// Version and kind, relays, secret, compressed public key.
     private static let length = 1 + 2 + secretLength + 33

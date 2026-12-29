@@ -27,7 +27,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     private var toolTip: NSView.ToolTipTag?
     /// Where the mouse went down, by the layout of that moment. Zones can come
     /// and go before it is released.
-    private var pressed: (zone: StatusZones.Zone, time: TimeInterval)?
+    private var pressed: (zone: StatusZones.Zone, time: TimeInterval, window: Int)?
     /// Whose popover was open then.
     private var wasOpen: StatusZones.Zone?
     private var pressMonitor: Any?
@@ -212,13 +212,26 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     }
 
     private func notePress(_ event: NSEvent) {
-        guard let button = statusItem.button, let window = button.window, event.window === window
+        guard let button = statusItem.button, let window = event.window, isItem(window)
         else { return }
-        pressed = (zone(at: event.locationInWindow, in: button), event.timestamp)
+        // A copy has the layout of the original, so the place in its window is
+        // the place in ours.
+        let place = StatusZones.place(of: event.locationInWindow, pointer: NSEvent.mouseLocation,
+                                      in: window.frame)
+        pressed = (place.map { zone(at: $0, in: button) } ?? .main, event.timestamp,
+                   window.windowNumber)
         // Whatever the click does; a second one on the zone only closes it.
-        wasOpen = agentPopover?.isShown == true ? .agent
-            : liveItem?.isPopoverShown == true ? .viewers : nil
+        wasOpen = agentPopover?.wasShown(at: event) == true ? .agent
+            : liveItem?.wasPopoverShown(at: event) == true ? .viewers : nil
         closePopovers()
+    }
+
+    /// The item's own window, or its copy in the menu bar of another display. Not
+    /// documented is through which of them a click on a copy arrives.
+    private func isItem(_ window: NSWindow) -> Bool {
+        guard let own = statusItem.button?.window else { return false }
+        return window === own || StatusZones.isCopy(window.frame, of: own.frame,
+                                                    screens: NSScreen.screens.map(\.frame))
     }
 
     /// Only the horizontal position counts: the item's window is taller than its
@@ -238,10 +251,9 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     /// want to stop.
     private func clickedZone() -> StatusZones.Zone? {
         defer { pressed = nil }
-        guard let pressed, pressed.zone != .main, let button = statusItem.button,
-              let event = NSApp.currentEvent,
+        guard let pressed, pressed.zone != .main, let event = NSApp.currentEvent,
               event.type == .leftMouseUp || event.type == .rightMouseUp,
-              event.window === button.window, event.timestamp >= pressed.time
+              event.window?.windowNumber == pressed.window, event.timestamp >= pressed.time
         else { return .main }
         return zones.strip.contains { $0.zone == pressed.zone } ? pressed.zone : nil
     }
@@ -282,10 +294,10 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             return parts.joined(separator: ", ")
         case .link:
             return switch look.zones.link {
-            case .copied: "Live link copied"
+            case .copied: "Live streaming link copied"
             case .unreachable:
-                "Copy live link, nobody can join: no relay can be reached, check the internet connection"
-            case .ready, nil: "Copy live link"
+                "Copy live streaming link, nobody can join: no relay can be reached, check the internet connection"
+            case .ready, nil: "Copy live streaming link"
             }
         case .agent:
             var parts: [String] = []
@@ -347,7 +359,12 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     @objc func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint,
                     userData: UnsafeMutableRawPointer?) -> String {
         guard let button = statusItem.button, let labels = describedZones?.labels else { return "" }
-        let zone = zones.zone(at: point.x, start: stripStart(in: button))
+        // Like clicks, tooltips may be asked for at the centre of the item.
+        let pointer = button.window.flatMap {
+            StatusZones.pointer(NSEvent.mouseLocation, in: $0.frame)
+        }
+        let x = pointer.map { button.convert($0, from: nil).x } ?? point.x
+        let zone = zones.zone(at: x, start: stripStart(in: button))
         guard zone != .main, let index = zones.strip.firstIndex(where: { $0.zone == zone }) else {
             return Self.recordingToolTip
         }
@@ -634,7 +651,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             menu.addItem(save)
             if live?.isEnabled == true {
                 menu.addItem(.separator())
-                menu.addItem(item("Copy Live Link", action: #selector(copyPermanentLink)))
+                menu.addItem(item("Copy Live Streaming Link", action: #selector(copyPermanentLink)))
                 menu.addItem(item("Copy Link for This Recording",
                                   action: #selector(copyRecordingLink)))
             }
@@ -659,7 +676,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             addModeItems(to: menu)
             if live?.isEnabled == true {
                 menu.addItem(.separator())
-                let link = item("Copy Live Link", action: #selector(copyPermanentLink))
+                let link = item("Copy Live Streaming Link", action: #selector(copyPermanentLink))
                 link.toolTip = "The permanent link. Whoever opens it before a recording waits for it."
                 menu.addItem(link)
             }

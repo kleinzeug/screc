@@ -38,6 +38,17 @@ final class RecordingOutcomeTests: XCTestCase {
         XCTAssertNil(RecordingOutcome(incompleteSound: [.microphone]).message(cause: nil))
     }
 
+    /// Agents get this text by itself.
+    func testMissingSoundDoesNotClaimThatAFailedRecordingWasSaved() {
+        let failure = ScrecError.writerFailed("no space")
+        for savedBefore in [false, true] {
+            XCTAssertNil(RecordingOutcome(savedBefore: savedBefore, keepsFootage: true,
+                                          error: failure, incompleteSound: [.microphone]).missingSound)
+        }
+        XCTAssertNil(RecordingOutcome(incompleteSound: [.microphone]).missingSound)
+        XCTAssertNotNil(RecordingOutcome(savedAtEnd: true, incompleteSound: [.microphone]).missingSound)
+    }
+
     func testTitles() throws {
         let saved = RecordingOutcome(savedAtEnd: true)
         XCTAssertEqual(saved.message(cause: system)?.title, "Recording was ended by the system")

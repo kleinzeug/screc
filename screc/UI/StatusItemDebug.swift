@@ -95,6 +95,9 @@ extension AgentController {
         // From the top of the window.
         let y = window.frame.height - (Double(value("y") ?? "") ?? window.frame.height / 2)
         let place = NSPoint(x: button.convert(NSPoint(x: x, y: 0), to: nil).x, y: y)
+        let copy = value("copy") == nil ? nil : ItemCopy(of: button)
+        if value("copy") != nil, copy == nil { return .text(200, "one display") }
+        let number = (copy ?? window).windowNumber
         var flags: NSEvent.ModifierFlags = []
         if value("alt") != nil { flags.insert(.option) }
         if value("shift") != nil { flags.insert(.shift) }
@@ -102,13 +105,43 @@ extension AgentController {
         func post(_ type: NSEvent.EventType) {
             guard let event = NSEvent.mouseEvent(
                 with: type, location: place, modifierFlags: flags,
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: number,
                 context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { return }
             NSApp.postEvent(event, atStart: false)
         }
         if value("only") != "up" { post(isRight ? .rightMouseDown : .leftMouseDown) }
         if value("only") != "down" { post(isRight ? .rightMouseUp : .leftMouseUp) }
         return .text(200, "ok")
+    }
+
+    /// Stands in for the item's copy on another display, as far as AppKit may
+    /// use one: a window of its own, whose clicks run the action of the button.
+    private final class ItemCopy: NSWindow {
+        private static var last: ItemCopy?
+        private let button: NSStatusBarButton
+
+        init?(of button: NSStatusBarButton) {
+            guard let own = button.window?.frame, let screen = NSScreen.screens.first(where: {
+                !$0.frame.intersects(own) && $0.frame.width > own.width
+            })?.frame else { return nil }
+            self.button = button
+            super.init(contentRect: NSRect(x: screen.minX, y: screen.maxY - own.height,
+                                           width: own.width, height: own.height),
+                       styleMask: .borderless, backing: .buffered, defer: false)
+            isReleasedWhenClosed = false
+            alphaValue = 0
+            level = .statusBar
+            orderFrontRegardless()
+            Self.last?.close()
+            Self.last = self
+        }
+
+        override func constrainFrameRect(_ frame: NSRect, to screen: NSScreen?) -> NSRect { frame }
+
+        override func sendEvent(_ event: NSEvent) {
+            guard event.type == .leftMouseUp || event.type == .rightMouseUp else { return }
+            NSApp.sendAction(button.action!, to: button.target, from: button)
+        }
     }
 
     /// What assistive tools do.

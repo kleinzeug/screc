@@ -38,7 +38,7 @@ struct ViewersPopoverContent: View {
             Divider()
             HStack(spacing: 8) {
                 Button("Copy Link for This Recording") { perform(.copyRecordingLink) }
-                Button("Copy Live Link") { perform(.copyPermanentLink) }
+                Button("Copy Live Streaming Link") { perform(.copyPermanentLink) }
                     .disabled(!isPermanentLinkOpen)
                     .help("The permanent link, for this and all future recordings")
             }

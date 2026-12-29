@@ -1,6 +1,6 @@
 ---
 name: screc
-description: Work with screc, the macOS menu bar screen recorder, through its MCP server. Use when asked to record the screen, wait for or process a screen recording, save a clip, look at what is being recorded, or ask or notify the user on screen while recording.
+description: How to work with screc, the macOS menu bar screen recorder, through its MCP server. Load it before using any screc tool, so when asked to record the screen, wait for or process a screen recording, save a clip, look at what is being recorded, or ask or notify the user on screen while recording.
 ---
 
 # screc
@@ -44,6 +44,8 @@ If `start_recording` returns `awaiting_user`, the user is choosing a target: wai
 
 ## Talking to the user
 
-`show_card` is never recorded. Use `working` for long jobs, `question` when you need an
-answer, `done` for the result, and reuse the `card_id`. Answers arrive as `panel.reply`;
-ignore replies to cards you did not create. Never ask for passwords.
+Cards from `show_card` are designed to be left out of screc's recordings. Use `working`
+for long jobs, `question` when you need an answer, `done` for the result, and reuse the
+`card_id`. Except for questions the user sees only two lines of the text, about 80
+characters: say what they wanted to know first and leave the rest for your answer in the
+conversation. Answers arrive as `panel.reply`; ignore replies to cards you did not create. Never ask for passwords.

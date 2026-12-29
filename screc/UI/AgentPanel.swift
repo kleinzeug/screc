@@ -3,8 +3,8 @@ import SwiftUI
 
 /// The window of the agents' cards: top right, on every Space, above the
 /// dimming and below the pickers. It never becomes key by itself; only a click
-/// on a text field (or `takeKeyboard`) allows that, and the app stays inactive
-/// even then.
+/// on a text field (or `takeKeyboard`) allows that, and the app in front stays in
+/// front even then (although `NSApp.isActive` is true, on macOS 27.2).
 final class AgentPanel: NSPanel {
     private var allowsKey = false
 

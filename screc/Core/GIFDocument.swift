@@ -85,7 +85,9 @@ struct GIFDocument: @unchecked Sendable {
             try? FileManager.default.removeItem(at: tempURL)
             throw ScrecError.gifFailed("could not write output")
         }
+        let isRecording = RecordingMark.isRecording(url)
         _ = try FileManager.default.replaceItemAt(url, withItemAt: tempURL)
+        if isRecording { RecordingMark.set(on: url) }
     }
 
     private static func delay(of source: CGImageSource, at index: Int) -> Double {

@@ -49,6 +49,36 @@ struct StatusZones: Equatable {
         return .main
     }
 
+    /// Whether a window is the copy of the item in the menu bar of another
+    /// display: as wide, and at the top there. The heights of menu bars differ.
+    static func isCopy(_ window: NSRect, of item: NSRect, screens: [NSRect]) -> Bool {
+        func home(of rect: NSRect) -> NSRect? {
+            screens.first { $0.contains(NSPoint(x: rect.midX, y: rect.midY)) }
+        }
+        guard let there = home(of: window), let here = home(of: item), there != here
+        else { return false }
+        return abs(window.width - item.width) < 1 && abs(window.maxY - there.maxY) < 1
+            && window.height < 60
+    }
+
+    /// Where in the item's window a click was. macOS 27 puts every click on the
+    /// menu bar at the centre of the window, wherever the pointer is, so there
+    /// only the pointer tells. Nil if that is not on the item either, as with a
+    /// press by an assistive tool.
+    static func place(of click: NSPoint, pointer: NSPoint, in window: NSRect) -> NSPoint? {
+        let isCentre = abs(click.x - window.width / 2) < 0.01
+            && abs(click.y - window.height / 2) < 0.01
+        return isCentre ? Self.pointer(pointer, in: window) : click
+    }
+
+    /// From the screen to the window. With some room above and below: the window
+    /// is not exactly as high as the menu bar.
+    static func pointer(_ pointer: NSPoint, in window: NSRect) -> NSPoint? {
+        guard pointer.x >= window.minX, pointer.x < window.maxX,
+              pointer.y >= window.minY - 8, pointer.y <= window.maxY + 8 else { return nil }
+        return NSPoint(x: pointer.x - window.minX, y: pointer.y - window.minY)
+    }
+
     // MARK: Looks
 
     private static let symbolWidth: CGFloat = 22

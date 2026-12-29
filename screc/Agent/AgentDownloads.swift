@@ -9,8 +9,8 @@ struct AgentDownloads: Sendable {
     let tickets: AgentTickets
     let port: UInt16
 
-    func url(for file: URL, tool: AgentTool) -> String {
-        let ticket = tickets.issue(.file(file), to: tool)
+    func url(for file: URL, caller: AgentCaller) -> String {
+        let ticket = tickets.issue(.file(file), to: caller)
         // Also encodes what a shell would take apart.
         let name = file.lastPathComponent.addingPercentEncoding(
             withAllowedCharacters: .init(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._")) ?? "file"
@@ -24,7 +24,7 @@ struct AgentDownloads: Sendable {
         let id = String(request.path.dropFirst(Self.prefix.count).prefix { $0 != "/" })
         // Expired, revoked, invented, deleted: all look the same from outside.
         guard let ticket = tickets.ticket(id), case .file(let url) = ticket.target,
-              let handle = try? FileHandle(forReadingFrom: url),
+              claim(ticket, request), let handle = try? FileHandle(forReadingFrom: url),
               let size = try? handle.seekToEnd()
         else { return .text(404, "Not found. list_recordings gives a new address.") }
 
@@ -48,6 +48,11 @@ struct AgentDownloads: Sendable {
         headers["Content-Length"] = String(range.count)
         return .init(status: status, headers: headers,
                      body: .stream(read(handle, range: range, ticket: ticket)))
+    }
+
+    private func claim(_ ticket: AgentTickets.Ticket, _ request: AgentHTTPRequest) -> Bool {
+        request.claim(ticket.tool)
+        return !tickets.isRevoked(ticket)
     }
 
     /// One piece at a time, when the connection has taken the previous one.

@@ -141,15 +141,15 @@ final class LiveController: ObservableObject {
         #if DEBUG
         LiveDebug.adjust(&configuration)
         #endif
-        let id = UUID(), link = store.contents.link
+        let id = UUID()
         sessionID = id
         status = LiveStatus()
         session = LiveSession(
             source: engine, configuration: configuration,
             onRenamed: { [weak self] key, name in
                 Task { @MainActor in
-                    // Also when the recording is over, but not on another link.
-                    guard let self, self.store.contents.link == link, self.remembered[key] != nil else { return }
+                    // Also when the recording is over. A reset link has other keys.
+                    guard let self, self.remembered[key] != nil else { return }
                     self.remember { $0[key] = name }
                 }
             },

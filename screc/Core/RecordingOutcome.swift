@@ -27,7 +27,7 @@ struct RecordingOutcome {
     func message(cause: Error?) -> Message? {
         guard let cause else {
             guard keepsFootage || error != nil else {
-                guard savedAtEnd || savedBefore, let sound = missingSound else { return nil }
+                guard let sound = missingSound else { return nil }
                 return Message(title: "Part of the sound is missing", text: sound)
             }
             return Message(title: keepsFootage
@@ -41,8 +41,9 @@ struct RecordingOutcome {
             text: cause.localizedDescription + "\n\n" + status)
     }
 
-    /// For a recording that was saved.
+    /// Says that the recording was saved, so only if all of it was.
     var missingSound: String? {
+        guard savedAtEnd || savedBefore, !keepsFootage, error == nil else { return nil }
         let names = [(FootageTrack.microphone, "the microphone"),
                      (.systemAudio, "the system audio")]
             .filter { incompleteSound.contains($0.0) }.map(\.1)

@@ -67,6 +67,40 @@ final class StatusZonesTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(zones.title).size().width, zones.width, accuracy: 0.01)
     }
 
+    func testTheCopyOfTheItemOnAnotherDisplay() {
+        let left = NSRect(x: 0, y: 0, width: 1728, height: 1117)
+        let right = NSRect(x: 1728, y: -200, width: 2560, height: 1440)
+        let item = NSRect(x: 1200, y: 1080, width: 190, height: 37)
+        func isCopy(_ window: NSRect, _ screens: [NSRect] = [left, right]) -> Bool {
+            Zones.isCopy(window, of: item, screens: screens)
+        }
+        XCTAssertTrue(isCopy(NSRect(x: 3800, y: 1216, width: 190, height: 24)))
+        XCTAssertFalse(isCopy(NSRect(x: 3800, y: 1216, width: 191, height: 24)), "another width")
+        XCTAssertFalse(isCopy(NSRect(x: 3800, y: 1100, width: 190, height: 24)), "not at the top")
+        XCTAssertFalse(isCopy(NSRect(x: 3800, y: 840, width: 190, height: 400)), "a tall window")
+        XCTAssertFalse(isCopy(NSRect(x: 300, y: 1080, width: 190, height: 37)), "the same display")
+        XCTAssertFalse(isCopy(NSRect(x: 3800, y: 1216, width: 190, height: 24), [left]))
+    }
+
+    /// The numbers are those of real clicks on macOS 27, which puts them all at
+    /// the centre of the item.
+    func testAClickIsWhereThePointerIs() throws {
+        let window = NSRect(x: 1703, y: 1408, width: 129, height: 33)
+        let centre = NSPoint(x: 64.5, y: 16.5)
+        let zones = Zones(link: .ready)
+        func zone(_ click: NSPoint, _ pointer: NSPoint) throws -> Zones.Zone {
+            zones.zone(at: try XCTUnwrap(Zones.place(of: click, pointer: pointer, in: window)).x,
+                       start: 10)
+        }
+        XCTAssertEqual(try zone(centre, NSPoint(x: 1723.92, y: 1430.17)), .link)
+        XCTAssertEqual(try zone(centre, NSPoint(x: 1804.19, y: 1428.06)), .main)
+        XCTAssertEqual(try zone(centre, NSPoint(x: 1723.92, y: 1441)), .link, "the top of the screen")
+        XCTAssertEqual(try zone(NSPoint(x: 20, y: 16.5), NSPoint(x: 1804, y: 1428)), .link,
+                       "older systems say where it was")
+        XCTAssertNil(Zones.place(of: centre, pointer: NSPoint(x: 900, y: 500), in: window),
+                     "not a click of the mouse")
+    }
+
     @MainActor
     func testAnElementCanBePressed() {
         var presses = 0

@@ -376,7 +376,7 @@ struct LiveProtocol: Sendable {
         guard mayEnter(visitor), !blocked.contains(visitor.key) else { return [close(at: index, .timedOut)] }
         guard hasPlace(for: visitor) else { return [close(at: index, .full)] }
         viewers[index].connectedSince = now
-        // What they had before. A later one may be the next reload.
+        // What they had before, connected or not. A later one may be the next reload.
         var effects = closeAll(.replaced) { $0.visitor == visitor && $0.peer < peer }
         if visitor.link == .permanent, remembered[visitor.key] != viewer.name, !viewer.name.isEmpty {
             remembered[visitor.key] = viewer.name

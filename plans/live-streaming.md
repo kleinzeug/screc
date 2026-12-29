@@ -386,7 +386,7 @@ rightmost and never moves.
 - Viewers menu: waiting visitors first (name, code, Allow/Deny buttons in the row, so
   several can be handled in one go), then connected ones (name, code, duration, Kick),
   then **Stop Sharing**. No floating prompt, as decided.
-- Idle menu: **Copy Live Link** (permanent) below Start Recording, above Recent
+- Idle menu: **Copy Live Streaming Link** (permanent) below Start Recording, above Recent
   Recordings. During recording the same row, plus Copy Link for This Recording.
 - The **code** is four characters derived from the visitor's key and also shown on their
   page, so a name can be checked over the phone. Names are self-chosen.
@@ -1236,7 +1236,7 @@ Not verified: the sheet and the alert in a real window, and typing in the fields
 | # | Finding | Seen before the fix | Now |
 |---|---|---|---|
 | 1 | Media for a viewer who is not shown | yes: 1738 packets in 4 s, 0 shown | none, and nothing is captured |
-| 2 | A pause undone while a window returns | by reading | state is checked after the lookup, a failed lookup is repeated (`WindowReturn`) |
+| 2 | A pause undone while a window returns | by reading | state is checked after the lookup, a failed lookup is repeated (`WindowReturn`). Until the engine shows the window again the recording is paused and says so, to agents too |
 | 3 | Old `hello` throws out approved viewers | yes (unit test) | see *Replay* |
 | 6 | Back unapproved after a kick, with a second browser | yes, both ways | the first kick voids open offers; only who is watching then may return |
 | 7 | Flood of names | yes: 3000 updates | 2 updates; the last name counts |
@@ -1251,6 +1251,8 @@ Not verified: the sheet and the alert in a real window, and typing in the fields
 | – | Microphone with 4 channels without a layout | yes: crash | all channels are heard on both sides; what cannot be converted is silent |
 | – | Voice only on the right channel | **no**: it is heard, on the right, and in mono | test added |
 
+- Chrome Canary 162.0.8246.0 (installed during this work) catches up 11 to 13 frames in the first 2 s, 6 or 7 before. An older
+  build of the harness shows the same, and after that it is 60 frames in 2 s. The test measures the rate after the start now.
 - **A reload at the very moment of the first kick** on a per-recording link counts as "not watching": that visitor has to ask.
   Otherwise a second browser could get in the same way.
 - "Connecting" visitors are still not shown. They take no place and get nothing.
