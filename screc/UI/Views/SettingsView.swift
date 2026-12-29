@@ -143,14 +143,15 @@ struct SettingsView: View {
     /// it (custom presets load their values for editing).
     @State private var selection: String = {
         let current = PresetLibrary.currentConfig
-        return (PresetLibrary.builtins + PresetLibrary.customPresets())
-            .first { $0.config == current }?.id ?? "custom"
+        return PresetLibrary.match(
+            for: current,
+            in: PresetLibrary.builtins + PresetLibrary.customPresets())?.id ?? "custom"
     }()
 
     @State private var presetName: String = {
         let current = PresetLibrary.currentConfig
         let customs = PresetLibrary.customPresets()
-        if let match = customs.first(where: { $0.config == current }) {
+        if let match = PresetLibrary.match(for: current, in: customs) {
             return match.name
         }
         let names = Set(customs.map(\.name))
@@ -190,7 +191,10 @@ struct SettingsView: View {
                     // Keep the last preset's values as the editing baseline.
                     presetName = uniquePresetName()
                 } else if let preset = allPresets.first(where: { $0.id == id }) {
+                    // The ring length is not the preset's business.
+                    let ring = config.ringSeconds
                     config = preset.config
+                    config.ringSeconds = ring
                     bitrateCustomMode =
                         !Self.bitratePresets.contains(preset.config.videoBitrateKbps)
                     if id.hasPrefix("custom.") {
@@ -307,11 +311,12 @@ struct SettingsView: View {
     /// Derived UI state has to follow a config that was set from outside the
     /// controls.
     private func syncPresetState() {
-        let match = allPresets.first { $0.config == config }
+        let match = PresetLibrary.match(for: config, in: allPresets)
         selection = match?.id ?? "custom"
         presetName = match.flatMap { $0.id.hasPrefix("custom.") ? $0.name : nil }
             ?? uniquePresetName()
         bitrateCustomMode = !Self.bitratePresets.contains(config.videoBitrateKbps)
+        ringCustomMode = Self.isCustomRing(config.ringSeconds)
     }
 
     /// An entry was picked from the menu while this window is open. Take the
@@ -457,6 +462,29 @@ struct SettingsView: View {
                     }
                     presetPicker
                 }
+                LabeledContent("Keep only the last") {
+                    HStack(spacing: 6) {
+                        if ringCustomMode {
+                            IntField(value: ringMinutesBinding, width: 48)
+                            Text("min")
+                                .foregroundStyle(.secondary)
+                        }
+                        Picker("", selection: ringSelection) {
+                            Text("Off — keep everything").tag(0)
+                            Divider()
+                            ForEach(RecordingConfig.ringPresets, id: \.self) { seconds in
+                                Text(RecordingConfig.ringLabel(seconds)).tag(seconds)
+                            }
+                            Divider()
+                            Text("Custom").tag(-1)
+                        }
+                        .labelsHidden()
+                        .fixedSize()
+                    }
+                }
+                Text(ringExplanation)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             if formatSettingsVisible {
@@ -1008,11 +1036,11 @@ struct SettingsView: View {
         let trimmed = presetName.trimmingCharacters(in: .whitespaces)
         if let existing = existingCustomPreset,
            let index = customPresets.firstIndex(where: { $0.id == existing.id }) {
-            customPresets[index].config = config
+            customPresets[index].config = config.withoutRing
             selection = existing.id
         } else {
             let preset = RecordingPresetDef(id: "custom.\(UUID().uuidString)",
-                                            name: trimmed, config: config)
+                                            name: trimmed, config: config.withoutRing)
             customPresets.append(preset)
             selection = preset.id
         }
@@ -1045,6 +1073,46 @@ struct SettingsView: View {
     /// Zero or negative caps mean "no cap" — normalize them to nil (native).
     private static func sanitizedCap(_ value: Int?) -> Int? {
         value.flatMap { $0 > 0 ? min($0, 16384) : nil }
+    }
+
+    // MARK: Ring buffer
+
+    /// "Custom" chosen in the popup: the minutes field is shown.
+    @State private var ringCustomMode =
+        SettingsView.isCustomRing(PresetLibrary.currentConfig.ringSeconds)
+
+    private static func isCustomRing(_ seconds: Int) -> Bool {
+        seconds > 0 && !RecordingConfig.ringPresets.contains(seconds)
+    }
+
+    private var ringSelection: Binding<Int> {
+        Binding(
+            get: { ringCustomMode ? -1 : config.ringSeconds },
+            set: { value in
+                ringCustomMode = value == -1
+                if value >= 0 {
+                    config.ringSeconds = value
+                } else if config.ringSeconds < 60 {
+                    config.ringSeconds = 300
+                }
+            })
+    }
+
+    private var ringMinutesBinding: Binding<Int> {
+        Binding(
+            get: { max(config.ringSeconds / 60, 1) },
+            set: { config.ringSeconds = min(max($0, 1) * 60, RecordingConfig.maxRingSeconds) })
+    }
+
+    private var ringExplanation: String {
+        guard config.ringSeconds > 0 else {
+            return "With a limit set, older footage is dropped while recording, and stopping "
+                + "saves only the end. ⌥⇧-click the menu bar item to save a clip and keep recording."
+        }
+        let size = ByteCountFormatter.string(fromByteCount: config.ringBytes, countStyle: .file)
+        return "Uses up to about \(size) of disk space while recording. Stopping saves the last "
+            + "\(RecordingConfig.ringLabel(config.ringSeconds)); ⌥⇧-click the menu bar item "
+            + "saves them and keeps recording."
     }
 
     // Linked resolution: writing either field mirrors into the other.
@@ -1150,6 +1218,9 @@ private extension RecordingConfig {
         }
         if forceAspect {
             parts.append(aspectRatio)
+        }
+        if ringSeconds > 0 {
+            parts.append("last \(Self.ringLabel(ringSeconds))")
         }
         return parts.joined(separator: " · ")
     }

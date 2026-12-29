@@ -6,6 +6,19 @@ All notable changes to screc. Versions follow [semantic versioning](https://semv
 
 ### Added
 
+- **Keep only the last…**: a recording can run for as long as you like and keep
+  only its last 30 seconds to 120 minutes on disk. Settings shows how much
+  space that takes, the menu-bar item how full the buffer is
+  ("3:12 / 5:00").
+- **Save and continue**: ⌥⇧-click the menu-bar item (or ⌘⌃⇧0) to save without
+  stopping. With a limit set you get the last stretch, without one everything
+  since the previous save, with no gap or overlap between the parts. A short
+  "✓ saved" in the menu bar is all the feedback there is; nothing takes the
+  focus.
+- **Recordings survive a crash.** Footage is written in a form that is readable
+  at any moment; whatever a crash leaves behind is put together at the next
+  launch and listed as "recovered".
+- Recording stops by itself, and keeps what it has, before the disk is full.
 - **Recent settings, directly in the menu**: the last five output
   configurations you applied or recorded with, one click each, with a
   checkmark on the active one. A configuration picked during a recording
@@ -13,10 +26,18 @@ All notable changes to screc. Versions follow [semantic versioning](https://semv
 
 ### Changed
 
+- Finished files are put together from the encoded footage when you stop,
+  without encoding again. That takes a moment for long recordings, and needs
+  the size of the recording as free space once more while it lasts.
 - **A region you have drawn stays put.** Clicking or dragging outside it no
   longer replaces it; hold ⇧ while dragging to draw a new one. The overlay
   says so, and the cursor shows which of the two you would get. A region on
   another screen counts too.
+
+### Fixed
+
+- GIFs no longer lose frames when the recording's frame rate equals the GIF's:
+  a frame captured a moment early was skipped.
 
 ## 1.0.0
 

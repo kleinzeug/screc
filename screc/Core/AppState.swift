@@ -10,6 +10,9 @@ struct RecordingStats: Equatable {
     var framesDropped: Int = 0
     /// Pinned mode: target window currently closed/minimized — waiting.
     var isPaused = false
+    /// Ring mode: how much of `ringLength` is filled. Zero length otherwise.
+    var buffered: TimeInterval = 0
+    var ringLength: TimeInterval = 0
 }
 
 /// Single source of truth for the app's lifecycle. Every UI surface (status
@@ -71,8 +74,8 @@ final class AppState: ObservableObject {
     /// `@Published` properties instead.
     var onChange: (() -> Void)?
     /// One-shot: fires when the phase next returns to `.idle`. The app
-    /// delegate uses it to hold termination until the recording file is
-    /// finalized (an unfinalized MP4 has no moov atom and is unreadable).
+    /// delegate uses it to hold termination until the recording's files are
+    /// written.
     var onReturnToIdle: (() -> Void)?
 
     private let store: RecordingStore
@@ -86,6 +89,31 @@ final class AppState: ObservableObject {
     /// Configuration the running recording was started with (drives GIF
     /// auto-convert).
     private var activeConfig: RecordingConfig?
+
+    // MARK: Save and continue
+
+    enum SaveFeedback: Equatable { case saved, failed }
+
+    /// Shown briefly in the status item after a save during a recording.
+    @Published private(set) var saveFeedback: SaveFeedback? {
+        didSet { onChange?() }
+    }
+    /// Why the last save during this recording failed, for the menu.
+    private(set) var lastSaveError: String?
+    private var feedbackTimer: Timer?
+    private var session: FootageSession?
+    /// Numbers the clips of a session, in the order they were cut.
+    private var clipCount = 0
+    /// When the part being recorded began — what its file is named after.
+    private var partStarted = Date()
+    /// Tails of two serial queues: joining (which frees the chunks, so it must
+    /// not wait for a GIF), and everything after it. Both keep the order in
+    /// which the clips were cut.
+    private var joining: Task<Void, Never>?
+    private var finishing: Task<Void, Never>?
+    /// Parts of a normal recording that could not be saved yet. Their footage
+    /// is still there; stopping tries again.
+    private var failedParts: [(clip: Clip, date: Date)] = []
 
     // Pinned-mode bookkeeping.
     private var currentPinned: PinnedSelection?
@@ -217,7 +245,8 @@ final class AppState: ObservableObject {
                 }
             } catch {
                 currentPinned = nil
-                store.activeRecordingURL = nil
+                session?.remove()
+                session = nil
                 inputOverlay?.stop()
                 presentError(error)
             }
@@ -238,8 +267,107 @@ final class AppState: ObservableObject {
         stats.isPaused = isUserPaused || pinnedWindowGone
     }
 
+    /// Writes a clip while the recording goes on: the last stretch in ring
+    /// mode, otherwise everything since the previous save. Nothing on this
+    /// path may take the focus or ask a question.
+    func saveAndContinue() {
+        guard phase == .recording, let engine, let session else { return }
+        let ring = (activeConfig?.ringSeconds ?? 0) > 0
+        let now = Date()
+        engine.requestClip { [weak self] clip in
+            // Nil: nothing recorded since the last save.
+            guard let self, let clip else { return }
+            let date = ring ? now : self.partStarted
+            self.partStarted = now
+            self.save(clip, date: date, session: session, ring: ring)
+        }
+    }
+
+    private func save(_ clip: Clip, date: Date, session: FootageSession, ring: Bool) {
+        guard let config = activeConfig else { return }
+        clipCount += 1
+        let number = clipCount
+        let previousJoin = joining, previousFinish = finishing
+        let joined = Task {
+            await previousJoin?.value
+            return try await ClipFinisher.movie(from: clip, number: number, in: session)
+        }
+        joining = Task { _ = await joined.result }
+        finishing = Task {
+            await previousFinish?.value
+            do {
+                let movie = try await joined.value
+                do {
+                    try await self.mixMicrophone(into: movie, config: config)
+                } catch {
+                    // Still fully playable, with the voice on a second track.
+                    Log.engine.error("mic mix-down failed: \(error.localizedDescription)")
+                }
+                let file = await Self.convertIfSmall(movie.url, duration: clip.duration,
+                                                     config: config)
+                store.add(try store.place(file, in: session.storage, date: date))
+                lastSaveError = nil
+                showSaveFeedback(.saved)
+            } catch {
+                Log.engine.error("save failed: \(error.localizedDescription)")
+                if ring {
+                    // The footage is still in the ring; the next save has it.
+                    clip.release()
+                } else {
+                    failedParts.append((clip, date))
+                }
+                lastSaveError = error.localizedDescription
+                showSaveFeedback(.failed)
+            }
+        }
+    }
+
+    /// GIF configs: a clip short enough to convert without asking becomes a
+    /// GIF, anything longer stays an MP4.
+    private static func convertIfSmall(_ movie: URL, duration: TimeInterval,
+                                       config: RecordingConfig) async -> URL {
+        guard config.format == .gif,
+              gifFrames(duration, config) <= gifFrameWarningThreshold
+        else { return movie }
+        let gif = movie.deletingPathExtension().appendingPathExtension("gif")
+        do {
+            try await convert(movie, to: gif, config: config)
+            try? FileManager.default.removeItem(at: movie)
+            return gif
+        } catch {
+            Log.gif.error("clip stays an MP4: \(error.localizedDescription)")
+            try? FileManager.default.removeItem(at: gif)
+            return movie
+        }
+    }
+
+    private static func convert(_ movie: URL, to gif: URL, config: RecordingConfig,
+                                onProgress: (@Sendable (Double) -> Void)? = nil) async throws {
+        try await GIFConverter.convert(movie: movie, to: gif,
+                                       maxWidth: config.maxWidth ?? 640,
+                                       fps: config.maxFPS,
+                                       loopForever: config.gifLoopForever,
+                                       dither: config.gifDitherIntensity,
+                                       onProgress: onProgress)
+    }
+
+    private static func gifFrames(_ duration: TimeInterval, _ config: RecordingConfig) -> Int {
+        Int(duration * Double(config.maxFPS))
+    }
+
+    private func showSaveFeedback(_ feedback: SaveFeedback) {
+        // Once the recording has been stopped the status item has other news.
+        guard phase == .recording else { return }
+        saveFeedback = feedback
+        feedbackTimer?.invalidate()
+        feedbackTimer = Timer.scheduledTimer(withTimeInterval: feedback == .saved ? 1.5 : 4,
+                                             repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.saveFeedback = nil }
+        }
+    }
+
     func stopRecording() {
-        guard phase == .recording, let engine else { return }
+        guard phase == .recording, let engine, let session else { return }
         windowTracker?.stop()
         pinnedTracker?.stop()
         passepartout?.hide()
@@ -250,64 +378,113 @@ final class AppState: ObservableObject {
         pendingPinnedSourceRect = nil
         isUserPaused = false
         pinnedWindowGone = false
+        feedbackTimer?.invalidate()
+        saveFeedback = nil
         phase = .finishing
         finishingLabel = "saving…"
         Task {
+            var keepsFootage = false
             do {
                 let result = try await engine.stop()
-                let tooShort = Prefs.discardShortRecordings && result.duration < 3
-                // Microphone recordings carry the mic as a second track —
-                // fold it into one mixed track before the file is surfaced
-                // (browsers only play the first audio track of an MP4).
-                if engine.capturesMic, !tooShort {
-                    finishingLabel = "mixing…"
-                    await mixdownMicTrack(at: result.url,
-                                          systemAudioPresent: engine.capturesSystemAudio)
-                }
-                if tooShort {
-                    // Accidental start-stop — not worth keeping.
-                    try? FileManager.default.removeItem(at: result.url)
-                } else if let config = activeConfig, config.format == .gif,
-                          confirmLargeGIF(
-                              frameEstimate: Int(result.duration * Double(config.maxFPS)),
-                              cancelTitle: "Keep as MP4") {
-                    finishingLabel = "converting…"
-                    let gifURL = Self.gifURL(for: result.url)
-                    // The half-written GIF must not surface in the older-files
-                    // scan (the MP4 master is finalized at this point).
-                    store.activeRecordingURL = gifURL
+                // Saves still being written come first, in order.
+                await finishing?.value
+                let hasSaves = clipCount > 0
+                // A part whose save failed gets a second chance, now that the
+                // recording is over.
+                for part in failedParts {
                     do {
-                        try await GIFConverter.convert(movie: result.url, to: gifURL,
-                                                       maxWidth: config.maxWidth ?? 640,
-                                                       fps: config.maxFPS,
-                                                       loopForever: config.gifLoopForever,
-                                                       dither: config.gifDitherIntensity,
-                                                       onProgress: progressSink())
-                        try? FileManager.default.removeItem(at: result.url)
-                        store.add(gifURL)
-                        Notifier.recordingFinished(url: gifURL)
+                        try await finish(part.clip, date: part.date, session: session,
+                                         notifies: false)
                     } catch {
-                        // The recording itself succeeded — keep the finalized
-                        // MP4 rather than orphaning it, and say what failed.
-                        store.add(result.url)
-                        Notifier.recordingFinished(url: result.url)
-                        presentError(error, title: "GIF conversion failed")
+                        keepsFootage = true
+                        Log.engine.error("part not saved: \(error.localizedDescription)")
                     }
-                } else {
-                    // Non-GIF config — or a declined large-GIF conversion,
-                    // which keeps the already-finalized MP4 instead.
-                    store.add(result.url)
-                    Notifier.recordingFinished(url: result.url)
+                }
+                if let rest = result.rest {
+                    // Accidental start-stop — not worth keeping. Once
+                    // something was saved it was no accident, however short
+                    // the rest is.
+                    let tooShort = Prefs.discardShortRecordings && !hasSaves
+                        && result.duration < 3
+                    if !tooShort {
+                        let ring = (activeConfig?.ringSeconds ?? 0) > 0
+                        do {
+                            try await finish(rest, date: ring ? Date() : partStarted,
+                                             session: session, notifies: true)
+                        } catch {
+                            keepsFootage = true
+                            throw error
+                        }
+                    }
+                }
+                if keepsFootage {
+                    throw ScrecError.writerFailed("a part of the recording could not be written")
                 }
             } catch {
-                presentError(error)
+                presentError(error, title: keepsFootage
+                    ? "The recording couldn't be saved" : "screc couldn't record",
+                    detail: keepsFootage
+                        ? "The footage is kept. screc tries again the next time it starts — "
+                            + "if the disk is full, free some space first."
+                        : nil)
             }
+            if keepsFootage { session.abandon() } else { session.remove() }
             self.engine = nil
+            self.session = nil
             self.activeConfig = nil
+            self.joining = nil
+            self.finishing = nil
+            self.failedParts = []
             self.stats = RecordingStats()
-            self.store.activeRecordingURL = nil
             self.phase = .idle
         }
+    }
+
+    /// The end of a recording: like `save`, but with the status item showing
+    /// progress and with questions and alerts allowed.
+    private func finish(_ clip: Clip, date: Date, session: FootageSession,
+                        notifies: Bool) async throws {
+        guard let config = activeConfig else { return }
+        clipCount += 1
+        finishingLabel = "saving…"
+        let movie = try await ClipFinisher.movie(from: clip, number: clipCount, in: session)
+        if movie.tracks.contains(.microphone) {
+            finishingLabel = "mixing…"
+            do {
+                try await mixMicrophone(into: movie, config: config)
+            } catch {
+                presentMixdownFailure(error)
+            }
+        }
+        var file = movie.url
+        var gifError: Error?
+        if config.format == .gif,
+           confirmLargeGIF(frameEstimate: Self.gifFrames(clip.duration, config),
+                           cancelTitle: "Keep as MP4") {
+            finishingLabel = "converting…"
+            let gif = movie.url.deletingPathExtension().appendingPathExtension("gif")
+            do {
+                try await Self.convert(movie.url, to: gif, config: config,
+                                       onProgress: progressSink())
+                try? FileManager.default.removeItem(at: movie.url)
+                file = gif
+            } catch {
+                // The recording itself succeeded — keep the MP4 and say what
+                // failed.
+                gifError = error
+            }
+        }
+        let url = try store.place(file, in: session.storage, date: date)
+        store.add(url)
+        if notifies { Notifier.recordingFinished(url: url) }
+        if let gifError { presentError(gifError, title: "GIF conversion failed") }
+    }
+
+    private func mixMicrophone(into movie: ClipFinisher.Movie,
+                               config: RecordingConfig) async throws {
+        try await ClipFinisher.mixMicrophone(into: movie, gain: Prefs.micGain,
+                                             audioBitrateKbps: config.audioBitrateKbps,
+                                             channels: config.audioChannels)
     }
 
     /// "Convert to GIF" on a recent MP4 (⌥-click its recents entry). Uses the
@@ -457,9 +634,13 @@ final class AppState: ObservableObject {
         // Input visualization is drawn into the frames by the engine, so it
         // only needs to be observing before capture starts.
         let overlaySource = Prefs.needsInputOverlay ? inputOverlay?.start() : nil
-        let url = store.newOutputURL(fileExtension: "mp4")
-        store.activeRecordingURL = url
-        let engine = ScreenRecorderEngine(target: target, config: config, outputURL: url,
+        let session = try RecordingStore.makeFootageSession(manifest: .init(
+            started: Date(), micGain: Prefs.micGain,
+            audioBitrateKbps: config.audioBitrateKbps, audioChannels: config.audioChannels))
+        self.session = session
+        clipCount = 0
+        lastSaveError = nil
+        let engine = ScreenRecorderEngine(target: target, config: config, session: session,
                                           overlay: overlaySource,
                                           overlayArea: Self.captureArea(for: request))
         engine.onStatsUpdate = { [weak self] stats in
@@ -481,13 +662,22 @@ final class AppState: ObservableObject {
             }
             NSApp.activate()
             let alert = NSAlert()
+            if case ScrecError.diskFull = error {
+                alert.messageText = "Recording stopped: the disk is almost full"
+                alert.informativeText = "What was recorded until then is kept."
+                alert.runModal()
+                return
+            }
             alert.messageText = "Recording was ended by the system"
             alert.informativeText = error.localizedDescription
                 + "\n\nThe footage captured so far has been saved."
             alert.runModal()
         }
         try await engine.start()
+        partStarted = Date()
         self.engine = engine
+        // So the status item has its final width from the start.
+        stats = RecordingStats(ringLength: TimeInterval(config.ringSeconds))
         phase = .recording
         presentIndicators(for: request)
     }
@@ -701,32 +891,17 @@ final class AppState: ObservableObject {
                       width: rect.width, height: rect.height)
     }
 
-    /// Rewrites the finished file with all audio tracks mixed into one,
-    /// applying the mic-gain slider. Failure keeps the two-track original —
-    /// still fully playable in QuickTime — and says so.
-    private func mixdownMicTrack(at url: URL, systemAudioPresent: Bool) async {
-        let gain = Float(Prefs.micGain)
-        let gains: [Float] = systemAudioPresent ? [1.0, gain] : [gain]
-        let mixedURL = url.deletingLastPathComponent()
-            .appendingPathComponent(".mixing-\(url.lastPathComponent)")
-        do {
-            try await AudioMixdown.mix(input: url, output: mixedURL,
-                                       gains: gains,
-                                       audioBitrateKbps: activeConfig?.audioBitrateKbps ?? 96,
-                                       channels: activeConfig?.audioChannels == 1 ? 1 : 2)
-            _ = try FileManager.default.replaceItemAt(url, withItemAt: mixedURL)
-        } catch {
-            try? FileManager.default.removeItem(at: mixedURL)
-            Log.engine.error("mic mix-down failed: \(error.localizedDescription)")
-            NSApp.activate()
-            let alert = NSAlert()
-            alert.messageText = "Microphone mix-down failed"
-            alert.informativeText = error.localizedDescription
-                + "\n\nThe recording was kept with the microphone on a second "
-                + "audio track — QuickTime plays both; some web players only "
-                + "play the first."
-            alert.runModal()
-        }
+    /// The two-track original is kept — still fully playable in QuickTime.
+    private func presentMixdownFailure(_ error: Error) {
+        Log.engine.error("mic mix-down failed: \(error.localizedDescription)")
+        NSApp.activate()
+        let alert = NSAlert()
+        alert.messageText = "Microphone mix-down failed"
+        alert.informativeText = error.localizedDescription
+            + "\n\nThe recording was kept with the microphone on a second "
+            + "audio track — QuickTime plays both; some web players only "
+            + "play the first."
+        alert.runModal()
     }
 
     /// Percentage shown in the status item while converting ("converting…
@@ -766,11 +941,13 @@ final class AppState: ObservableObject {
         return alert.runModal() == .alertFirstButtonReturn
     }
 
-    private func presentError(_ error: Error, title: String = "screc couldn't record") {
+    private func presentError(_ error: Error, title: String = "screc couldn't record",
+                              detail: String? = nil) {
         NSApp.activate()
         let alert = NSAlert()
         alert.messageText = title
-        alert.informativeText = error.localizedDescription
+        alert.informativeText = [error.localizedDescription, detail]
+            .compactMap { $0 }.joined(separator: "\n\n")
         alert.runModal()
     }
 

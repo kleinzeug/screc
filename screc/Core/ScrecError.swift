@@ -6,6 +6,7 @@ enum ScrecError: LocalizedError {
     case nothingCaptured
     case writerFailed(String)
     case gifFailed(String)
+    case diskFull
 
     var errorDescription: String? {
         switch self {
@@ -19,6 +20,18 @@ enum ScrecError: LocalizedError {
             "The video encoder failed: \(reason)"
         case .gifFailed(let reason):
             "GIF conversion failed: \(reason)"
+        case .diskFull:
+            "The disk is almost full."
         }
+    }
+}
+
+extension NSError {
+    /// "No space left", at whatever level it was reported.
+    var isDiskFull: Bool {
+        if domain == NSPOSIXErrorDomain, code == Int(ENOSPC) { return true }
+        if domain == NSCocoaErrorDomain, code == NSFileWriteOutOfSpaceError { return true }
+        if domain == "AVFoundationErrorDomain", code == -11807 { return true }
+        return (userInfo[NSUnderlyingErrorKey] as? NSError)?.isDiskFull ?? false
     }
 }

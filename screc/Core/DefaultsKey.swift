@@ -30,6 +30,7 @@ enum DefaultsKey {
     static let micDeviceID = "micDeviceID"
     static let micGain = "micGain"
     static let debugMode = "debugMode"
+    static let lastFootageLocation = "lastFootageLocation"
 }
 
 /// Read-side helpers with defaults that match the SwiftUI `@AppStorage`

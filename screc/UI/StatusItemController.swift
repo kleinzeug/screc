@@ -48,11 +48,17 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         case .recording:
             button.image = Icons.recordingStop
             button.imagePosition = .imageTrailing
-            button.attributedTitle = Self.statsTitle(state.stats)
-            button.toolTip = "screc — click to stop, ⌥-click to pause/resume"
+            let stats = Self.statsTitle(state.stats)
+            button.attributedTitle = state.saveFeedback.map {
+                Self.feedbackTitle($0, width: stats.size().width)
+            } ?? stats
+            button.toolTip = "screc — click to stop, ⌥-click to pause/resume, "
+                + "⌥⇧-click to save and continue"
             button.setAccessibilityLabel(state.stats.isPaused
-                ? "screc, recording paused, click to stop, option-click to resume"
-                : "screc, recording, click to stop, option-click to pause")
+                ? "screc, recording paused, click to stop, option-click to resume, "
+                    + "option-shift-click to save and continue"
+                : "screc, recording, click to stop, option-click to pause, "
+                    + "option-shift-click to save and continue")
         case .finishing:
             button.image = Icons.saving
             button.imagePosition = .imageTrailing
@@ -98,8 +104,14 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     /// bounces while recording.
     private static func statsTitle(_ stats: RecordingStats) -> NSAttributedString {
         let megabytes = Double(stats.bytesWritten) / 1_048_576
+        var time = pad(format(duration: stats.duration), to: 5)
+        if stats.ringLength > 0 {
+            // "3:12 / 5:00" — the maximum also sets the width.
+            let limit = format(duration: stats.ringLength)
+            time = pad(format(duration: stats.buffered), to: limit.count) + " / " + limit
+        }
         var parts = [
-            pad(format(duration: stats.duration), to: 5),
+            time,
             pad(String(format: "%.1f", megabytes), to: 5) + " MB",
             pad(stats.isPaused ? "paused" : pad("\(Int(stats.framesPerSecond))", to: 2) + "fps",
                 to: 6),
@@ -108,6 +120,18 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             parts.append(pad("\(stats.framesDropped)", to: 3) + " drop")
         }
         return smallTitle(parts.joined(separator: " · ") + " ")
+    }
+
+    /// "✓ saved", right-aligned in the width of the stats it covers, so the
+    /// item does not jump.
+    private static func feedbackTitle(_ feedback: AppState.SaveFeedback,
+                                      width: CGFloat) -> NSAttributedString {
+        let text = feedback == .saved ? "✓ saved " : "⚠︎ not saved "
+        // One space, kerned to take up what is left.
+        let title = NSMutableAttributedString(attributedString: smallTitle("\u{2007}" + text))
+        title.addAttribute(.kern, value: max(width - title.size().width, 0),
+                           range: NSRange(location: 0, length: 1))
+        return title
     }
 
     private static func pad(_ text: String, to width: Int) -> String {
@@ -233,11 +257,10 @@ final class StatusItemController: NSObject, NSMenuDelegate {
 
     @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
         if state.phase == .recording {
-            // ⌥-click pauses/resumes instead of stopping.
-            if NSApp.currentEvent?.modifierFlags.contains(.option) == true {
-                state.togglePause()
-            } else {
-                state.stopRecording()
+            switch RecordingClick.decide(NSApp.currentEvent?.modifierFlags ?? []) {
+            case .stop: state.stopRecording()
+            case .togglePause: state.togglePause()
+            case .saveAndContinue: state.saveAndContinue()
             }
             return
         }
@@ -309,6 +332,16 @@ final class StatusItemController: NSObject, NSMenuDelegate {
                 pickerAction: #selector(stopFromMenu),
                 instantAction: #selector(togglePauseFromMenu)))
             applyAlt(NSEvent.modifierFlags.contains(.option))
+            let save = item(state.stats.ringLength > 0
+                ? "Save Last \(RecordingConfig.ringLabel(Int(state.stats.ringLength))) and Continue"
+                : "Save and Continue", action: #selector(saveFromMenu))
+            save.setShortcut(for: .saveAndContinue)
+            menu.addItem(save)
+            if let error = state.lastSaveError {
+                let row = item("Last save failed: \(error)", action: nil)
+                row.isEnabled = false
+                menu.addItem(row)
+            }
         case .finishing:
             let saving = item(state.finishingLabel.capitalized, action: nil)
             saving.isEnabled = false
@@ -332,7 +365,8 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             if !store.recordings.isEmpty {
                 menu.addItem(NSMenuItem.sectionHeader(title: "Recent Recordings"))
                 for recording in store.recordings {
-                    addRecordingRows(url: recording.url, bytes: recording.bytes, to: menu)
+                    addRecordingRows(url: recording.url, bytes: recording.bytes,
+                                     recovered: recording.recovered == true, to: menu)
                 }
             }
             // Files that scrolled out of the recents list (or predate this
@@ -402,10 +436,12 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     /// for ⌥ (Delete), ⌘ (Reveal in Finder) and ⇧ (Convert to GIF / Edit
     /// Frames). The rows share an empty key equivalent, so AppKit pairs the
     /// alternates by modifier mask.
-    private func addRecordingRows(url: URL, bytes: Int64, to menu: NSMenu) {
+    private func addRecordingRows(url: URL, bytes: Int64, recovered: Bool = false,
+                                  to menu: NSMenu) {
         let name = url.lastPathComponent
         let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
-        let entry = item("\(name)  ·  \(size)", action: #selector(openRecording(_:)))
+        let entry = item("\(name)  ·  \(size)" + (recovered ? "  ·  recovered" : ""),
+                         action: #selector(openRecording(_:)))
         entry.representedObject = url
         entry.keyEquivalentModifierMask = []
         menu.addItem(entry)
@@ -639,6 +675,8 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     @objc private func stopFromMenu() { state.stopRecording() }
 
     @objc private func togglePauseFromMenu() { state.togglePause() }
+
+    @objc private func saveFromMenu() { state.saveAndContinue() }
 
     @objc private func openRecording(_ sender: NSMenuItem) {
         guard let url = sender.representedObject as? URL else { return }

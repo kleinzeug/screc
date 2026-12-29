@@ -62,7 +62,7 @@ enum SettingsHistory {
     /// custom preset is reflected instead of leaving a stale label behind.
     static func name(for config: RecordingConfig) -> String {
         let presets = PresetLibrary.builtins + PresetLibrary.customPresets()
-        return presets.first { $0.config == config }?.name ?? "Custom"
+        return PresetLibrary.match(for: config, in: presets)?.name ?? "Custom"
     }
 
     /// The fields that actually differ between configs people alternate
@@ -74,6 +74,9 @@ enum SettingsHistory {
         // the size there.
         if config.format != .gif {
             parts.append("\(config.videoBitrateKbps) kbps")
+        }
+        if config.ringSeconds > 0 {
+            parts.append("last \(RecordingConfig.ringLabel(config.ringSeconds))")
         }
         return parts.joined(separator: " · ")
     }

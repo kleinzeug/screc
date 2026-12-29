@@ -1,0 +1,239 @@
+import AVFoundation
+
+/// PCM in, AAC packets out, for one audio track — from a single encoder that
+/// runs for the whole recording. Sample N of what it encodes IS second
+/// N / 48000 of the recording: gaps are filled with silence and overlaps
+/// trimmed on the way in, so a packet's time follows from counting alone.
+///
+/// Confined to the caller's queue.
+final class AudioLane {
+    static let sampleRate = 48_000.0
+    static let packetFrames = 1024
+    private static let timescale = CMTimeScale(sampleRate)
+
+    let track: FootageTrack
+    let format: CMFormatDescription
+    /// Everything before this has been encoded and handed out.
+    private(set) var encodedEnd = CMTime.zero
+
+    private let pcmFormat: AVAudioFormat
+    private let encoder: AVAudioConverter
+    private let compressedFormat: AVAudioFormat
+    private let leadIn: Int
+    private let onPacket: (EncodedSample) -> Void
+    private var normalizer: AVAudioConverter?
+    /// PCM waiting for a full packet, per channel.
+    private var pending: [[Float]]
+    /// Samples accepted so far, i.e. the timeline position of the next one.
+    private var position = 0
+    private var packetCount = 0
+    private var realign = true
+
+    init(track: FootageTrack, channels: Int, bitrate: Int,
+         onPacket: @escaping (EncodedSample) -> Void) throws {
+        self.track = track
+        self.onPacket = onPacket
+        var description = AudioStreamBasicDescription(
+            mSampleRate: Self.sampleRate, mFormatID: kAudioFormatMPEG4AAC, mFormatFlags: 0,
+            mBytesPerPacket: 0, mFramesPerPacket: UInt32(Self.packetFrames), mBytesPerFrame: 0,
+            mChannelsPerFrame: UInt32(channels), mBitsPerChannel: 0, mReserved: 0)
+        guard let pcm = AVAudioFormat(standardFormatWithSampleRate: Self.sampleRate,
+                                      channels: AVAudioChannelCount(channels)),
+              let aac = AVAudioFormat(streamDescription: &description),
+              let encoder = AVAudioConverter(from: pcm, to: aac)
+        else { throw ScrecError.writerFailed("audio settings rejected") }
+        // The nearest rate the encoder offers for this channel count.
+        let rates = (encoder.applicableEncodeBitRates ?? []).map(\.intValue)
+        encoder.bitRate = rates.min { abs($0 - bitrate) < abs($1 - bitrate) } ?? bitrate
+        self.pcmFormat = pcm
+        self.compressedFormat = aac
+        self.encoder = encoder
+        self.pending = Array(repeating: [], count: channels)
+        // Reported by the encoder; 2112 is what Apple's AAC always uses.
+        let reported = Int(encoder.primeInfo.leadingFrames)
+        self.leadIn = reported > 0 ? reported : 2112
+
+        let cookie = encoder.magicCookie ?? Data()
+        var format: CMAudioFormatDescription?
+        let status = cookie.withUnsafeBytes {
+            CMAudioFormatDescriptionCreate(
+                allocator: nil, asbd: &description, layoutSize: 0, layout: nil,
+                magicCookieSize: cookie.count, magicCookie: $0.baseAddress,
+                extensions: nil, formatDescriptionOut: &format)
+        }
+        guard status == noErr, let format else {
+            throw ScrecError.writerFailed("audio format (\(status))")
+        }
+        self.format = format
+    }
+
+    /// The next buffer belongs exactly at its time, however small the
+    /// mismatch — after a pause there is nothing to be smooth about.
+    func markDiscontinuity() { realign = true }
+
+    func append(_ sample: CMSampleBuffer, at time: CMTime) throws {
+        guard let buffer = try normalized(sample), buffer.frameLength > 0 else { return }
+        var channels = (0..<pending.count).map { channel in
+            Array(UnsafeBufferPointer(start: buffer.floatChannelData![channel],
+                                      count: Int(buffer.frameLength)))
+        }
+        let target = Int((time.seconds * Self.sampleRate).rounded())
+        let error = target - position
+        if realign || abs(error) > Int(Self.sampleRate / 10) {
+            // A real hole or overlap.
+            realign = false
+            if error > 0 {
+                try fillSilence(error)
+            } else if error < 0 {
+                let overlap = min(-error, channels[0].count)
+                for index in channels.indices { channels[index].removeFirst(overlap) }
+            }
+        } else if abs(error) > Int(Self.sampleRate / 200), channels[0].count > 1 {
+            // The device clock drifts against the host clock by some parts per
+            // million. One sample per buffer absorbs that inaudibly; left
+            // alone it would add up to an audible lag over an hour.
+            for index in channels.indices {
+                if error > 0 {
+                    channels[index].append(channels[index].last!)
+                } else {
+                    channels[index].removeLast()
+                }
+            }
+        }
+        try enqueue(channels)
+    }
+
+    /// Encodes what is left, including what the encoder holds back.
+    func finish() throws {
+        guard position > 0 else { return }
+        let odd = pending[0].count
+        if odd > 0 {
+            try encode((0..<pending.count).map {
+                pending[$0] + Array(repeating: 0, count: Self.packetFrames - odd)
+            })
+            for index in pending.indices { pending[index].removeAll() }
+        }
+        try drain(input: nil, ending: true)
+    }
+
+    // MARK: - Internals
+
+    private func fillSilence(_ count: Int) throws {
+        var left = count
+        while left > 0 {
+            let step = min(left, Int(Self.sampleRate))
+            try enqueue(Array(repeating: Array(repeating: 0, count: step), count: pending.count))
+            left -= step
+        }
+    }
+
+    private func enqueue(_ channels: [[Float]]) throws {
+        position += channels[0].count
+        for index in channels.indices { pending[index].append(contentsOf: channels[index]) }
+        var offset = 0
+        while pending[0].count - offset >= Self.packetFrames {
+            let range = offset..<offset + Self.packetFrames
+            try encode(pending.map { Array($0[range]) })
+            offset += Self.packetFrames
+        }
+        if offset > 0 {
+            for index in pending.indices { pending[index].removeFirst(offset) }
+        }
+    }
+
+    private func encode(_ channels: [[Float]]) throws {
+        let count = channels[0].count
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: pcmFormat,
+                                            frameCapacity: AVAudioFrameCount(count))
+        else { throw ScrecError.writerFailed("audio buffer") }
+        buffer.frameLength = AVAudioFrameCount(count)
+        for (index, samples) in channels.enumerated() {
+            buffer.floatChannelData![index].update(from: samples, count: count)
+        }
+        try drain(input: buffer, ending: false)
+    }
+
+    private func drain(input: AVAudioPCMBuffer?, ending: Bool) throws {
+        // `convert` runs its input block synchronously, on this thread.
+        nonisolated(unsafe) var next = input
+        while true {
+            let output = AVAudioCompressedBuffer(
+                format: compressedFormat, packetCapacity: 8,
+                maximumPacketSize: max(encoder.maximumOutputPacketSize, 1))
+            var error: NSError?
+            let status = encoder.convert(to: output, error: &error) { _, state in
+                if let buffer = next {
+                    next = nil
+                    state.pointee = .haveData
+                    return buffer
+                }
+                state.pointee = ending ? .endOfStream : .noDataNow
+                return nil
+            }
+            if status == .error {
+                throw ScrecError.writerFailed(error?.localizedDescription ?? "audio encoder")
+            }
+            emit(output)
+            if status != .haveData || output.packetCount == 0 { return }
+        }
+    }
+
+    private func emit(_ buffer: AVAudioCompressedBuffer) {
+        guard let descriptions = buffer.packetDescriptions else { return }
+        for index in 0..<Int(buffer.packetCount) {
+            let packet = descriptions[index]
+            let pts = CMTime(value: CMTimeValue(packetCount * Self.packetFrames - leadIn),
+                             timescale: Self.timescale)
+            let sample = EncodedSample(
+                track: track, pts: pts, dts: pts,
+                duration: CMTime(value: CMTimeValue(Self.packetFrames), timescale: Self.timescale),
+                isSync: true,
+                data: Data(bytes: buffer.data + Int(packet.mStartOffset),
+                           count: Int(packet.mDataByteSize)))
+            packetCount += 1
+            encodedEnd = sample.end
+            onPacket(sample)
+        }
+    }
+
+    /// Whatever the source delivers, as 48 kHz float in this lane's channel
+    /// count. The converter is rebuilt when the format changes, e.g. because
+    /// the input device did.
+    private func normalized(_ sample: CMSampleBuffer) throws -> AVAudioPCMBuffer? {
+        guard let description = sample.formatDescription else { return nil }
+        let source = AVAudioFormat(cmAudioFormatDescription: description)
+        let frames = AVAudioFrameCount(sample.numSamples)
+        guard frames > 0,
+              let input = AVAudioPCMBuffer(pcmFormat: source, frameCapacity: frames)
+        else { return nil }
+        input.frameLength = frames
+        guard CMSampleBufferCopyPCMDataIntoAudioBufferList(
+                sample, at: 0, frameCount: Int32(frames), into: input.mutableAudioBufferList) == noErr
+        else { return nil }
+        if source.commonFormat == .pcmFormatFloat32, !source.isInterleaved,
+           source.sampleRate == Self.sampleRate, source.channelCount == pcmFormat.channelCount {
+            return input
+        }
+        if normalizer?.inputFormat != source {
+            normalizer = AVAudioConverter(from: source, to: pcmFormat)
+            normalizer?.primeMethod = .none
+        }
+        guard let normalizer,
+              let output = AVAudioPCMBuffer(
+                pcmFormat: pcmFormat,
+                frameCapacity: AVAudioFrameCount(
+                    Double(frames) * Self.sampleRate / source.sampleRate) + 64)
+        else { throw ScrecError.writerFailed("audio format not supported") }
+        nonisolated(unsafe) var next: AVAudioPCMBuffer? = input
+        var error: NSError?
+        let status = normalizer.convert(to: output, error: &error) { _, state in
+            defer { next = nil }
+            state.pointee = next == nil ? .noDataNow : .haveData
+            return next
+        }
+        if status == .error {
+            throw ScrecError.writerFailed(error?.localizedDescription ?? "audio conversion")
+        }
+        return output
+    }
+}

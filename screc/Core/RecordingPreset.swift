@@ -58,6 +58,38 @@ struct RecordingConfig: Codable, Equatable {
     /// (reduces banding on gradients at the cost of visible noise).
     var gifDitherIntensity = 0.0
 
+    /// "Keep only the last …", in seconds; 0 records everything. Orthogonal
+    /// to the presets: they name an output format, and this says how much of
+    /// it to keep. Matching a preset therefore ignores it.
+    var ringSeconds = 0
+
+    static let ringPresets = [30, 60, 120, 300, 600, 900, 1800]
+    static let maxRingSeconds = 120 * 60
+
+    /// The configuration without its ring length, which is what a preset is.
+    var withoutRing: RecordingConfig {
+        var copy = self
+        copy.ringSeconds = 0
+        return copy
+    }
+
+    /// GIF records an intermediate H.264 master at a fixed healthy bitrate;
+    /// the conversion step decides the final look.
+    var encodedVideoBitrate: Int { format == .gif ? 1_500_000 : videoBitrateKbps * 1000 }
+
+    /// Upper estimate of what the ring occupies: its length plus the chunk
+    /// being recorded, at the target bitrates.
+    var ringBytes: Int64 {
+        guard ringSeconds > 0 else { return 0 }
+        let audio = format == .gif ? 0 : audioBitrateKbps * 1000
+        return Int64(ringSeconds + max(keyframeSeconds, 1)) * Int64(encodedVideoBitrate + audio) / 8
+    }
+
+    /// "30 s", "5 min".
+    static func ringLabel(_ seconds: Int) -> String {
+        seconds % 60 == 0 ? "\(seconds / 60) min" : "\(seconds) s"
+    }
+
     static let aspectPresets = [
         "1:1", "4:3", "3:2", "16:10", "16:9", "8:3", "21:9",
         "2:3", "3:4", "10:16", "9:16",
@@ -91,6 +123,8 @@ struct RecordingConfig: Codable, Equatable {
         allowBFrames = try c.decodeIfPresent(Bool.self, forKey: .allowBFrames) ?? true
         gifLoopForever = try c.decodeIfPresent(Bool.self, forKey: .gifLoopForever) ?? true
         gifDitherIntensity = try c.decodeIfPresent(Double.self, forKey: .gifDitherIntensity) ?? 0
+        ringSeconds = min(max(try c.decodeIfPresent(Int.self, forKey: .ringSeconds) ?? 0, 0),
+                          Self.maxRingSeconds)
         // Configs persisted before the chain existed used a width-only cap.
         if resolutionLinked, maxHeight == nil {
             maxHeight = maxWidth
@@ -211,6 +245,12 @@ enum PresetLibrary {
     ]
 
     static let builtins: [RecordingPresetDef] = videoBuiltins + gifBuiltins
+
+    /// The preset a configuration amounts to, whatever its ring length.
+    static func match(for config: RecordingConfig,
+                      in presets: [RecordingPresetDef]) -> RecordingPresetDef? {
+        presets.first { $0.config.withoutRing == config.withoutRing }
+    }
 
     /// The configuration recordings actually use.
     static var currentConfig: RecordingConfig {

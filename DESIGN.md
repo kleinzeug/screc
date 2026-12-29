@@ -56,7 +56,7 @@ Pure native Swift. **No ffmpeg** — see §5 for why it adds nothing here.
 |---|---|
 | App shell | AppKit lifecycle (`NSApplicationDelegate`); raw `NSStatusItem`; SwiftUI views hosted in AppKit windows |
 | Capture | ScreenCaptureKit (`SCStream`, `SCContentFilter`, `SCStreamConfiguration`) |
-| Encoding | `AVAssetWriter` live encode (VideoToolbox hardware H.264/HEVC), AAC audio |
+| Encoding | `VTCompressionSession` live encode (hardware H.264/HEVC) and `AVAudioConverter` AAC into chunk files; `AVAssetWriter` joins them into an MP4 without re-encoding (§5.5) |
 | GIF | `AVAssetReader` frame sampling → ImageIO `CGImageDestination` (default) or gifski (licensing decision, §5.3) |
 | Settings | SwiftUI `Form.formStyle(.grouped)`, `@AppStorage` |
 | Hotkeys | [sindresorhus/KeyboardShortcuts](https://github.com/sindresorhus/keyboardshortcuts) (MIT, no extra TCC permission, MAS-safe) |
@@ -235,18 +235,16 @@ the `.screen` stream-output callback:
 
 - **fps**: count frames with attachment `SCStreamFrameInfo.status == .complete`
   per second (skip `.idle`/`.blank`).
-- **dropped**: count appends skipped because `AVAssetWriterInput
-  .isReadyForMoreMediaData == false`.
+- **dropped**: count frames skipped because the encoder is still busy with
+  too many earlier ones.
 - **duration**: wall clock since first appended frame.
-- **size / bitrate**: bytes written to the output file
-  (`FileManager.attributesOfItem`) polled at 1 Hz; bitrate = Δsize × 8.
+- **size**: bytes of footage on disk right now, so what a save would write.
 
 ### Stopping cleanly
 
-`stream.stopCapture()` → `input.markAsFinished()` →
-`writer.endSession(atSourceTime: lastPTS)` → `await writer.finishWriting()` —
-only then is the moov atom written and the file playable; never surface the file
-before this completes. Implement `SCStreamDelegate.stream(_:didStopWithError:)` —
+`stream.stopCapture()` → flush the encoders → close the last chunk → join the
+chunks into an MP4 inside the hidden session folder → rename it into place;
+never surface the file before this completes. Implement `SCStreamDelegate.stream(_:didStopWithError:)` —
 it fires when the captured window closes, the user stops from the system's
 purple menu-bar indicator, or the system kills the stream — treat as "finalize
 now, then explain" using `SCStreamError.Code` (`.userStopped`,
@@ -278,6 +276,8 @@ default encode is reported visibly low-bitrate. It may return later as a
 "quality doesn't matter, just record" bonus mode.
 
 ### 5.2 Live MP4 encode
+
+*Version 1.0. The settings are unchanged, the writer is not: see §5.5.*
 
 `AVAssetWriterInput` with `expectsMediaDataInRealTime = true` and:
 
@@ -352,6 +352,37 @@ existing recording" retroactively):
   doesn't degrade it. "Export As" would re-encode — users should just Save.
 - GIF → Preview (`com.apple.Preview`) for viewing; frame editing in-app (§5.4).
 - "Reveal in Finder": `NSWorkspace.shared.activateFileViewerSelecting([url])`.
+
+### 5.5 Chunks, clips and the ring buffer
+
+Since the ring buffer ("Keep only the last…") every recording, ring or not,
+goes through the same pipeline (this replaces the single live `AVAssetWriter`
+of §5.2; the encoder settings there still apply):
+
+```
+SCStream → VideoLane / AudioLane → FootageRecorder → ChunkFile(s) → ClipJoiner → MP4
+           one encoder each,        decides cuts,     append-only    passthrough,
+           never restarted          ChunkLedger       on disk        no re-encode
+```
+
+- **One encoder session per track for the whole recording.** A cut only forces
+  a keyframe, so sound and picture run on across it. Closed GOPs make every
+  chunk decodable on its own.
+- **A chunk** is an append-only log of encoded samples in
+  `<storage>/.screc-buffer/<session>/`, readable up to the last complete record
+  after a crash. `EncodedSampleSink` is the interface chunks are written
+  through.
+- **Ring mode** cuts once per keyframe interval and deletes chunks that are
+  neither within the last X nor pinned by a clip still being saved. Without a
+  limit, only a save cuts.
+- **Audio lead-in**: AAC needs the packets before a cut to start cleanly, so a
+  chunk repeats them, and the movie's edit list trims them. `AVAssetWriter`
+  only writes that edit for passthrough audio if the first buffer carries the
+  marker its own encoder sets, see `PrimingMarker`.
+- **Why not `AVAssetWriter` segments** (tried on macOS 27.2): cutting on demand
+  (`flushSegment`) exists only for passthrough; with encoding, cuts fall on a
+  fixed grid, a second audio track is refused, nothing is emitted while
+  paused, and HEVC segments open with frames that need the previous one.
 
 ---
 

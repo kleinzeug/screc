@@ -14,6 +14,9 @@ final class RecordingStore {
         var path: String
         var date: Date
         var bytes: Int64
+        /// Put together at launch from what a crash left behind. Optional so
+        /// that lists written by older builds still decode.
+        var recovered: Bool?
 
         var url: URL { URL(fileURLWithPath: path) }
         var name: String { url.lastPathComponent }
@@ -114,9 +117,10 @@ final class RecordingStore {
 
     private(set) var recordings: [Recording] = []
 
-    /// The file currently being written (recording in progress, or a GIF
-    /// conversion target). Excluded from the older-files scan so an
-    /// unfinalized file can never be opened or cleared from the menu.
+    /// The GIF currently being converted from an existing recording. (Files
+    /// of a recording in progress live in its hidden buffer.) Excluded from the
+    /// older-files scan so an unfinalized file can never be opened or cleared
+    /// from the menu.
     var activeRecordingURL: URL?
 
     init() {
@@ -125,6 +129,7 @@ final class RecordingStore {
             choice=\(Prefs.storageChoice, privacy: .public) \
             dir=\(Self.directory.path, privacy: .public)
             """)
+        purgePreBootFootage()
         purgePreBootRecordings()
         load()
         validate()
@@ -150,6 +155,41 @@ final class RecordingStore {
         }
     }
 
+    /// The same for buffered footage, whatever location is selected now:
+    /// otherwise a crash followed by a reboot would be recovered from storage
+    /// that promises to forget.
+    private func purgePreBootFootage() {
+        guard Self.isSandboxed, let boot = Self.bootDate() else { return }
+        for url in FootageSession.directories(in: Self.temporaryDirectory) {
+            let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?
+                .contentModificationDate ?? .distantPast
+            if modified < boot {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+    }
+
+    // MARK: Footage buffers
+
+    /// Starts buffering in the current storage location. It is remembered, so
+    /// that recovery finds the footage even if the location changes first.
+    static func makeFootageSession(manifest: FootageSession.Manifest) throws -> FootageSession {
+        let storage = directory
+        UserDefaults.standard.set(storage.path, forKey: DefaultsKey.lastFootageLocation)
+        return try FootageSession(storage: storage, manifest: manifest)
+    }
+
+    /// Every buffer folder in the locations screc records to.
+    static func footageDirectories() -> [URL] {
+        var locations = [directory, temporaryDirectory]
+        if let last = UserDefaults.standard.string(forKey: DefaultsKey.lastFootageLocation) {
+            locations.append(URL(fileURLWithPath: last, isDirectory: true))
+        }
+        var seen = Set<String>()
+        return locations.filter { seen.insert(resolvedPath($0.path)).inserted }
+            .flatMap(FootageSession.directories)
+    }
+
     private static func bootDate() -> Date? {
         var bootTime = timeval()
         var size = MemoryLayout<timeval>.size
@@ -162,13 +202,19 @@ final class RecordingStore {
         recordings.reduce(0) { $0 + $1.bytes }
     }
 
-    func newOutputURL(fileExtension: String) -> URL {
-        let directory = Self.directory
+    /// Moves a finished file out of its session folder to its final name.
+    func place(_ file: URL, in directory: URL, date: Date) throws -> URL {
+        let url = newOutputURL(in: directory, date: date, fileExtension: file.pathExtension)
+        try FileManager.default.moveItem(at: file, to: url)
+        return url
+    }
+
+    private func newOutputURL(in directory: URL, date: Date, fileExtension: String) -> URL {
         try? FileManager.default.createDirectory(at: directory,
                                                  withIntermediateDirectories: true)
-        let name = RecordingNames.make(pattern: Prefs.fileNamePattern, now: Date())
-        // Second recording within the same second: suffix instead of letting
-        // the engine overwrite the first.
+        let name = RecordingNames.make(pattern: Prefs.fileNamePattern, now: date)
+        // Second recording within the same second: suffix instead of
+        // colliding with the first.
         var url = directory.appendingPathComponent("\(name).\(fileExtension)")
         var counter = 2
         while FileManager.default.fileExists(atPath: url.path) {
@@ -186,10 +232,11 @@ final class RecordingStore {
         persist()
     }
 
-    func add(_ url: URL) {
+    func add(_ url: URL, recovered: Bool = false) {
         let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
         let bytes = (attributes?[.size] as? NSNumber)?.int64Value ?? 0
-        recordings.insert(Recording(path: url.path, date: Date(), bytes: bytes), at: 0)
+        recordings.insert(Recording(path: url.path, date: Date(), bytes: bytes,
+                                    recovered: recovered ? true : nil), at: 0)
         while recordings.count > Self.maxEntries {
             // Entry only — the file stays on disk and moves to the
             // "Older Recordings" submenu. Deleting here would silently

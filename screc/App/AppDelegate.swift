@@ -30,6 +30,11 @@ extension KeyboardShortcuts.Name {
     static let stopRecordingEscape = Self("stopRecordingEscape",
                                           default: .init(.escape, modifiers: [.command]))
 
+    /// The ⌥⇧-click on the status item, as a hotkey. ⌘⌃⇧ rather than another
+    /// ⌥ combination because those are taken by pause and repeat.
+    static let saveAndContinue = Self("saveAndContinue",
+                                      default: .init(.zero, modifiers: [.command, .control, .shift]))
+
     static let allRecordingShortcuts: [(name: Self, label: String)] = [
         (.recordFocusedWindow, "Focused Window"),
         (.recordSelectedWindow, "Selected Window"),
@@ -39,6 +44,7 @@ extension KeyboardShortcuts.Name {
         (.stopRecording, "Stop recording"),
         (.stopRecordingEscape, "Stop recording (alternate)"),
         (.pauseRecording, "Pause / Resume"),
+        (.saveAndContinue, "Save and continue"),
     ]
 }
 
@@ -62,6 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.accessory)
         permissions.refresh()
         store = RecordingStore()
+        Task { [store] in await FootageRecovery.run(store: store!) }
         state = AppState(store: store)
         regionController = RegionSelectionController()
         state.regionSelector = regionController
@@ -128,6 +135,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         KeyboardShortcuts.onKeyUp(for: .pauseRecording) { [weak self] in
             self?.state.togglePause()
         }
+        KeyboardShortcuts.onKeyUp(for: .saveAndContinue) { [weak self] in
+            self?.state.saveAndContinue()
+        }
 
         // Stop is available regardless of how the recording was started, and
         // doubles as an escape from a picker or a countdown that is still
@@ -147,8 +157,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// A quit while recording (menu, ⌘Q, logout, shutdown) must never tear
-    /// down a live AVAssetWriter — an unfinalized MP4 has no moov atom and is
-    /// unreadable. Stop, wait for the file to land, then let go.
+    /// down the recording or a save still being written. Stop, wait for the
+    /// files to land, then let go. (Footage a kill leaves behind is recovered
+    /// at the next launch.)
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if state.phase == .countdown {
             state.cancelCountdown()

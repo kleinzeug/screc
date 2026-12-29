@@ -82,6 +82,19 @@ targets:
       - path: screc/Core/RecordingPreset.swift
       - path: screc/Core/DefaultsKey.swift
       - path: screc/UI/RectAdjust.swift
+      - path: screc/UI/RecordingClick.swift
+      # The footage pipeline: real encoders, but no screen capture.
+      - path: screc/Core/ChunkLedger.swift
+      - path: screc/Core/ChunkFile.swift
+      - path: screc/Core/VideoLane.swift
+      - path: screc/Core/AudioLane.swift
+      - path: screc/Core/FootageRecorder.swift
+      - path: screc/Core/FootageSession.swift
+      - path: screc/Core/ClipJoiner.swift
+      - path: screc/Core/AudioMixdown.swift
+      - path: screc/Core/SyntheticSource.swift
+      - path: screc/Core/ScrecError.swift
+      - path: screc/Core/Log.swift
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES

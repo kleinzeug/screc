@@ -109,7 +109,7 @@ enum GIFConverter {
             pending = (cgImage, pts)
             // Snap the grid to the timeline (never += per kept frame): a
             // sparse source must not pull the grid along with it.
-            nextKeepTime = GIFTiming.nextGridTime(after: pts, step: step)
+            nextKeepTime = GIFTiming.nextKeepTime(after: pts, step: step)
         }
         if let entry = pending {
             // The last frame has no successor: give it the remaining movie

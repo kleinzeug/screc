@@ -9,6 +9,15 @@ enum GIFTiming {
     static func nextGridTime(after pts: Double, step: Double) -> Double {
         (floor(pts / step) + 1) * step
     }
+
+    /// From when on a frame is taken after the one at `pts`. A quarter step
+    /// before the grid time: capture times jitter, and a frame a millisecond
+    /// early must not lose its slot to the next one — of a source at exactly
+    /// the GIF's rate that dropped every sixth frame.
+    static func nextKeepTime(after pts: Double, step: Double) -> Double {
+        let tolerance = step / 4
+        return nextGridTime(after: pts + tolerance, step: step) - tolerance
+    }
 }
 
 /// GIF stores frame delays in centiseconds. Rounding each delay separately

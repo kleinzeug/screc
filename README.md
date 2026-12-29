@@ -32,6 +32,7 @@ Global hotkeys, all rebindable in Settings:
 | ⌘⌥0 | Repeat the last capture |
 | ⌘⇧0 or ⌘⎋ | Stop recording |
 | ⌘⌥⇧0 | Pause / resume |
+| ⌘⌃⇧0 | Save and continue |
 
 Each mode hotkey starts from what that mode last recorded, so the second
 press of ⌘⌥⇧9 re-records the same region without asking. ⌘⌥0 does the same
@@ -43,6 +44,18 @@ The last five output configurations you applied or recorded with sit right below
 **Settings…** in the menu, most recent first and with a checkmark on the active
 one, so switching between (say) Medium MP4 and a GIF preset is one click rather
 than a trip through the settings window.
+
+While recording, click the menu-bar item to stop, ⌥-click it to pause or
+resume, and **⌥⇧-click it to save and continue**: everything since the last save
+becomes a finished file and the recording runs on, with no gap and no overlap
+between the parts.
+
+**Keep only the last…** (Settings, next to the output format) turns that into an
+instant replay: leave a recording running, and only the last 30 seconds to 120
+minutes stay on disk. Saving, or stopping, writes the end as a normal MP4. Clips
+start on a keyframe, so they run up to one keyframe interval (4 seconds by
+default) longer than asked. If screc or the Mac crashes, the footage buffered so
+far turns up in Recent Recordings, marked "recovered", at the next launch.
 
 Output is live-encoded H.264/HEVC at your target bitrate, or GIF (auto-converted
 on stop, with an in-app frame editor for trimming frames). Recordings land in

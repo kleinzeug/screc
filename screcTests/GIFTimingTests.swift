@@ -12,6 +12,27 @@ final class GIFTimingTests: XCTestCase {
                        13.0 / 12.0, accuracy: 1e-9)
     }
 
+    private func kept(_ times: [Double], step: Double) -> [Double] {
+        var next = 0.0
+        return times.filter { pts in
+            guard pts >= next else { return false }
+            next = GIFTiming.nextKeepTime(after: pts, step: step)
+            return true
+        }
+    }
+
+    func testJitterDoesNotCostFrames() {
+        let step = 1.0 / 12.0
+        // A source at the GIF's own rate, up to 5 ms early or late.
+        let jitter = [0.0, -0.005, 0.003, -0.001, 0.005, -0.004, 0.002]
+        let times = (0..<120).map { max(Double($0) * step + jitter[$0 % jitter.count], 0) }
+        XCTAssertEqual(kept(times, step: step).count, 120)
+    }
+
+    func testFasterSourceIsStillReduced() {
+        XCTAssertEqual(kept((0..<300).map { Double($0) / 30 }, step: 1.0 / 12.0).count, 120)
+    }
+
     func testQuantizerCarryPreventsDrift() {
         // 5 s at 12 fps: naive per-frame rounding to centiseconds would lose
         // 0.0033 s per frame (~0.2 s here). The carry keeps the sum honest.
