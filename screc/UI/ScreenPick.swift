@@ -9,7 +9,8 @@ final class ScreenPickController {
     private var onCommit: ((CGDirectDisplayID) -> Void)?
     private var onCancel: (() -> Void)?
 
-    func begin(onCommit: @escaping (CGDirectDisplayID) -> Void,
+    func begin(activates: Bool = true,
+               onCommit: @escaping (CGDirectDisplayID) -> Void,
                onCancel: @escaping () -> Void) {
         dismiss()
         self.onCommit = onCommit
@@ -18,10 +19,10 @@ final class ScreenPickController {
             let window = ScreenPickWindow(screen: screen, controller: self)
             windows.append(window)
         }
-        NSApp.activate()
+        if activates { NSApp.activate() }
         let mouse = NSEvent.mouseLocation
         for window in windows {
-            if NSMouseInRect(mouse, window.targetScreen.frame, false) {
+            if activates, NSMouseInRect(mouse, window.targetScreen.frame, false) {
                 window.makeKeyAndOrderFront(nil)
             } else {
                 window.orderFrontRegardless()

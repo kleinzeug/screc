@@ -64,6 +64,13 @@ final class ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate, @u
     /// which tracks exist and in what order).
     var capturesSystemAudio: Bool { wantsAudio }
 
+    /// Pixel size of the recording; set before `start` returns.
+    private(set) var outputSize: (width: Int, height: Int)?
+
+    /// Whether windows screc opens during the recording stay out of it; set
+    /// before `start` returns. The window modes record nothing but the window.
+    private(set) var ownWindowsExcluded = true
+
     private let sampleQueue = DispatchQueue(label: "com.holzschneider.screc.capture")
 
     private var stream: SCStream?
@@ -221,6 +228,7 @@ final class ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate, @u
             // folds it into the system-audio track.
             tracks.append(.init(track: .microphone, channels: 1, bitrate: 96_000))
         }
+        outputSize = (width, height)
         let recorder = try FootageRecorder(
             width: width, height: height, config: config, audio: tracks,
             directory: session.directory, queue: sampleQueue,
@@ -435,13 +443,13 @@ final class ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate, @u
         case .synthetic:
             throw ScrecError.writerFailed("synthetic target has no filter")
         case .display(let display), .region(let display, _):
-            let content = try await SCShareableContent
-                .excludingDesktopWindows(true, onScreenWindowsOnly: true)
-            let ownApps = content.applications.filter {
-                $0.bundleIdentifier == Bundle.main.bundleIdentifier
+            let own = try await CaptureAnchorWindow.ownApplications()
+            ownWindowsExcluded = own.isComplete
+            if !own.isComplete {
+                Log.engine.error("screc is not listed: its own windows would be recorded")
             }
             return SCContentFilter(display: display,
-                                   excludingApplications: ownApps,
+                                   excludingApplications: own.apps,
                                    exceptingWindows: [])
         }
     }

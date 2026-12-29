@@ -63,6 +63,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var pinnedTracker: PinnedWindowTracker!
     private var countdownController: CountdownController!
     private var inputOverlayController: InputOverlayController!
+    private var agents: AgentController!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -86,13 +87,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.countdown = countdownController
         inputOverlayController = InputOverlayController()
         state.inputOverlay = inputOverlayController
-        windowManager = WindowManager(state: state, permissions: permissions, store: store)
+        agents = AgentController(state: state, store: store)
+        windowManager = WindowManager(state: state, permissions: permissions, store: store,
+                                      agents: agents)
         statusItemController = StatusItemController(
             state: state,
             permissions: permissions,
             windowManager: windowManager,
             store: store
         )
+
+        agents.applySetting()
 
         UNUserNotificationCenter.current().delegate = self
         registerShortcuts()

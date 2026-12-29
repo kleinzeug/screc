@@ -50,7 +50,8 @@ final class WindowPickController {
         return NSCursor(image: image, hotSpot: NSPoint(x: 14, y: 14))
     }()
 
-    func begin(onCommit: @escaping (PinnedSelection) -> Void,
+    func begin(activates: Bool = true,
+               onCommit: @escaping (PinnedSelection) -> Void,
                onCancel: @escaping () -> Void) {
         dismiss()
         self.onCommit = onCommit
@@ -59,10 +60,10 @@ final class WindowPickController {
             let window = PickOverlayWindow(screen: screen, controller: self)
             windows.append(window)
         }
-        NSApp.activate()
+        if activates { NSApp.activate() }
         let mouse = NSEvent.mouseLocation
         for window in windows {
-            if NSMouseInRect(mouse, window.targetScreen.frame, false) {
+            if activates, NSMouseInRect(mouse, window.targetScreen.frame, false) {
                 window.makeKeyAndOrderFront(nil)
             } else {
                 window.orderFrontRegardless()

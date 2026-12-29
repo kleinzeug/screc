@@ -154,10 +154,13 @@ dimmed with 30 % black and the dragged rect punched out via even-odd
 `CAShapeLayer`, crosshair cursor via tracking area. On mouse-up, a small
 floating panel with the REC button appears at the rect's corner.
 
-**Every screc window sets `sharingType = .none`** so it never appears in the
-recording; the capture filter additionally excludes the app
-(`SCContentFilter(display:excludingApplications:exceptingWindows:)`) — belt and
-suspenders.
+**What keeps screc's own windows out of a recording is the capture filter**, and
+nothing else: `SCContentFilter(display:excludingApplications:exceptingWindows:)`
+for screens and regions, a filter with only the recorded window otherwise. macOS
+ignores `sharingType = .none`. ScreenCaptureKit lists an application only while it
+has a window on screen, so `CaptureAnchorWindow` keeps a transparent 1×1 window up
+while recording, and the filter is built once screc is listed. Check with
+`tools/exclusion-check.swift`.
 
 ### Floating REC/stop panel
 
@@ -527,8 +530,8 @@ differentiate on convenience, not limits.
   implemented.
 - **M2 — capture modes** ✅ (2026-07-24): region overlay with drag-select
   (per-screen dim windows, punch-out, size readout, Esc/Enter) + floating
-  non-activating REC panel; all selection windows `sharingType = .none` and the
-  region filter excludes the app. Full-screen had already shipped in M1.
+  non-activating REC panel; the region filter excludes the app. Full-screen
+  had already shipped in M1.
 - **M2.5 — UX refinements** ✅ (2026-07-24, user feedback after testing):
   click-through recording passe-partout (dim + red-bordered hole over what's
   captured) for region *and* window recordings; window mode follows focus —

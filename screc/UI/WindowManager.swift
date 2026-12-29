@@ -10,14 +10,17 @@ final class WindowManager: NSObject, NSWindowDelegate {
     private let state: AppState
     private let permissions: PermissionManager
     private let store: RecordingStore
+    private let agents: AgentController
     private var onboardingWindow: NSWindow?
     private var settingsWindow: NSWindow?
     private var gifEditorWindow: NSWindow?
 
-    init(state: AppState, permissions: PermissionManager, store: RecordingStore) {
+    init(state: AppState, permissions: PermissionManager, store: RecordingStore,
+         agents: AgentController) {
         self.state = state
         self.permissions = permissions
         self.store = store
+        self.agents = agents
         super.init()
     }
 
@@ -55,7 +58,8 @@ final class WindowManager: NSObject, NSWindowDelegate {
             content: AnyView(SettingsView(permissions: permissions,
                                           onClose: { [weak self] in
                                               self?.settingsWindow?.close()
-                                          })))
+                                          })
+                .environmentObject(agents)))
         settingsWindow = window
         present(window)
     }
@@ -105,9 +109,8 @@ final class WindowManager: NSObject, NSWindowDelegate {
         window.delegate = self
         // Deliberately left capturable. screc's own recordings exclude this
         // app through the capture filter, so these windows never show up in
-        // them; sharingType = .none would additionally hide the window from
-        // Screen Sharing, screenshots and every other recorder — which broke
-        // remote access and made the App Store screenshots impossible to take.
+        // them, and they have to stay visible to Screen Sharing, screenshots
+        // and every other recorder.
         window.center()
         return window
     }
@@ -135,6 +138,10 @@ final class WindowManager: NSObject, NSWindowDelegate {
         guard let closing = notification.object as? NSWindow else { return }
         if closing == onboardingWindow {
             permissions.stopPolling()
+        }
+        if closing == settingsWindow {
+            // With it goes the last chance to copy a token.
+            agents.forgetSetups()
         }
         // Retreat to the menu bar once no screc window remains visible.
         DispatchQueue.main.async { [weak self] in

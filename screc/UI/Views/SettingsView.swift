@@ -346,8 +346,8 @@ struct SettingsView: View {
         .padding(.vertical, 12)
     }
 
-    private var videoFPSOptions: [Int] { [15, 24, 30, 60] }
-    private var gifFPSOptions: [Int] { [5, 10, 12, 15] }
+    private var videoFPSOptions: [Int] { RecordingConfig.videoFrameRates }
+    private var gifFPSOptions: [Int] { RecordingConfig.gifFrameRates }
     private static let bitratePresets = [500, 800, 1200, 2000, 3000, 5000, 8000, 12000]
 
     /// "Custom" chosen in the bitrate popup: the editable field is shown and
@@ -778,6 +778,8 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+
+            AgentSettingsSection()
 
             Section("Storage") {
                 Picker("Location", selection: $storageChoice) {

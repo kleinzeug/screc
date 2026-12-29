@@ -23,3 +23,5 @@ build-mas/
 
 # Screenshot working directory (App Store assets are uploaded, not committed).
 docs/appstore-screenshots/
+
+__pycache__/

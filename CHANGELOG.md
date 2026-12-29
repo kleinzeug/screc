@@ -15,6 +15,12 @@ All notable changes to screc. Versions follow [semantic versioning](https://semv
   since the previous save, with no gap or overlap between the parts. A short
   "✓ saved" in the menu bar is all the feedback there is; nothing takes the
   focus.
+- **AI agents** (off by default): Settings › AI Agents connects Claude Code or
+  Codex on this Mac with one paste into Terminal. A connected tool can start,
+  pause and stop recordings, save clips, change the output settings, wait until
+  a recording is finished and work with the file. It can also show you cards
+  with its progress, its questions and its results, which stay out of screc's
+  recordings. *Disconnect* takes all of that away at once.
 - **Recordings survive a crash.** Footage is written in a form that is readable
   at any moment; whatever a crash leaves behind is put together at the next
   launch and listed as "recovered".

@@ -31,6 +31,9 @@ enum DefaultsKey {
     static let micGain = "micGain"
     static let debugMode = "debugMode"
     static let lastFootageLocation = "lastFootageLocation"
+    static let agentInterfaceEnabled = "agentInterfaceEnabled"
+    static let agentPort = "agentPort"
+    static let agentPairings = "agentPairings"
 }
 
 /// Read-side helpers with defaults that match the SwiftUI `@AppStorage`
@@ -106,6 +109,16 @@ enum Prefs {
     /// Microphone level in the final mix, 0…1.
     static var micGain: Double {
         (UserDefaults.standard.object(forKey: DefaultsKey.micGain) as? Double) ?? 1.0
+    }
+    /// Lets paired AI tools connect. Off by default; no port is open then.
+    static var agentInterfaceEnabled: Bool {
+        UserDefaults.standard.bool(forKey: DefaultsKey.agentInterfaceEnabled)
+    }
+    /// Stored in the tools' own configuration, so it must not change by itself.
+    static let defaultAgentPort: UInt16 = 47835
+    static var agentPort: UInt16 {
+        UInt16(exactly: UserDefaults.standard.integer(forKey: DefaultsKey.agentPort))
+            .flatMap { $0 >= 1024 ? $0 : nil } ?? defaultAgentPort
     }
     /// Development escape hatch: pretend the screen-recording permission was
     /// granted and record black frames, so the UI can be exercised without

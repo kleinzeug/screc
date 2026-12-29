@@ -63,6 +63,10 @@ struct RecordingConfig: Codable, Equatable {
     /// it to keep. Matching a preset therefore ignores it.
     var ringSeconds = 0
 
+    /// What Settings offers per format.
+    static let videoFrameRates = [15, 24, 30, 60]
+    static let gifFrameRates = [5, 10, 12, 15]
+
     static let ringPresets = [30, 60, 120, 300, 600, 900, 1800]
     static let maxRingSeconds = 120 * 60
 

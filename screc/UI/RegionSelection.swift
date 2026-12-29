@@ -27,6 +27,7 @@ final class RegionSelectionController {
     /// `preload` is a display-local, top-left-origin rect (sourceRect
     /// convention) to reopen with — the region the mode last recorded.
     func begin(preload: (CGDirectDisplayID, CGRect)? = nil,
+               activates: Bool = true,
                onRegionChanged: @escaping (CGDirectDisplayID, CGRect) -> Void = { _, _ in },
                onCommit: @escaping (CGDirectDisplayID, CGRect) -> Void,
                onCancel: @escaping () -> Void) {
@@ -71,10 +72,10 @@ final class RegionSelectionController {
         }
         // The overlay needs key status for Esc/Enter; accessory apps can
         // activate. Key goes to the screen under the mouse.
-        NSApp.activate()
+        if activates { NSApp.activate() }
         let mouse = NSEvent.mouseLocation
         for window in windows {
-            if NSMouseInRect(mouse, window.targetScreen.frame, false) {
+            if activates, NSMouseInRect(mouse, window.targetScreen.frame, false) {
                 window.makeKeyAndOrderFront(nil)
             } else {
                 window.orderFrontRegardless()

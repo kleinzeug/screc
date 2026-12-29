@@ -39,6 +39,34 @@ final class AppState: ObservableObject {
         case pinnedWindow(PinnedSelection)
     }
 
+    /// What a start command can name.
+    enum StartRequest {
+        case capture(CaptureRequest)
+        /// Whatever was recorded last, in any mode.
+        case last
+        /// What the mode last recorded; the picker if that is gone.
+        case rememberedRegion, rememberedWindow, rememberedDisplay
+        case pickRegion, pickWindow, pickDisplay
+    }
+
+    /// Without an ID, the recording in progress is meant.
+    enum Command {
+        case start(StartRequest)
+        case pause(String? = nil)
+        case resume(String? = nil)
+        case stop(String? = nil)
+        case save(String? = nil)
+    }
+
+    /// One run, from the start command to the last file.
+    struct Run {
+        let id: String
+        let origin: CommandOrigin
+        var mode = ""
+        /// Set by a stop that arrives while capture is being set up.
+        var cancelledBy: CommandOrigin?
+    }
+
     /// The primary click repeats the last-used capture mode (persisted).
     enum DefaultCaptureMode: Equatable {
         case window
@@ -81,14 +109,43 @@ final class AppState: ObservableObject {
     private let store: RecordingStore
     private var engine: ScreenRecorderEngine?
     private var isStarting = false
-    /// User-controlled pause (⌥-click on the status item, menu, hotkey) —
+    /// Setting up capture, once a start got that far. Its value is the reason
+    /// if it failed.
+    private(set) var startup: Task<RecordingEvent.StartFailure?, Never>?
+    /// The run in progress.
+    private(set) var run: Run?
+    private var endedRuns: [String] = []
+    /// Told about every event, in order, on the main actor.
+    private var eventObservers: [(RecordingEvent) -> Void] = []
+    /// Pause by command (⌥-click on the status item, menu, hotkey, an agent) —
     /// independent of pinned mode's automatic window-gone pause. The engine
     /// runs only when NEITHER reason is active.
-    private(set) var isUserPaused = false
-    private var pinnedWindowGone = false
+    var isUserPaused: Bool { pausedBy != nil }
+    private(set) var pausedBy: CommandOrigin?
+    private(set) var pinnedWindowGone = false
     /// Configuration the running recording was started with (drives GIF
     /// auto-convert).
-    private var activeConfig: RecordingConfig?
+    private(set) var activeConfig: RecordingConfig?
+    /// Pixel size of the running recording.
+    var outputSize: (width: Int, height: Int)? { engine?.outputSize }
+
+    /// True unless something screc shows now would end up in the recording.
+    /// Nil while a capture of whole screens is being set up and that is not
+    /// known yet.
+    var ownWindowsExcluded: Bool? {
+        if let engine { return engine.ownWindowsExcluded }
+        return captureAnchor == nil || !recordsWholeScreen ? true : nil
+    }
+    /// Told when `ownWindowsExcluded` may have changed.
+    var onExclusionChange: (() -> Void)?
+    private var recordsWholeScreen: Bool { run?.mode == "display" || run?.mode == "region" }
+    /// Up from before the capture filter is built until the capture has ended.
+    private var captureAnchor: CaptureAnchorWindow? {
+        didSet {
+            oldValue?.close()
+            onExclusionChange?()
+        }
+    }
 
     // MARK: Save and continue
 
@@ -113,7 +170,7 @@ final class AppState: ObservableObject {
     private var finishing: Task<Void, Never>?
     /// Parts of a normal recording that could not be saved yet. Their footage
     /// is still there; stopping tries again.
-    private var failedParts: [(clip: Clip, date: Date)] = []
+    private var failedParts: [(clip: Clip, date: Date, by: CommandOrigin)] = []
 
     // Pinned-mode bookkeeping.
     private var currentPinned: PinnedSelection?
@@ -140,36 +197,180 @@ final class AppState: ObservableObject {
 
     // MARK: - Recording
 
+    /// Every start, pause, stop and save goes through here, whoever asks for
+    /// it, one after the other on the main actor: the first wins, later ones
+    /// see the new state. For anyone but the user nothing below opens an alert
+    /// or takes the focus; what they would have been told is in the event.
+    @discardableResult
+    func perform(_ command: Command, origin: CommandOrigin) -> Result<CommandResult, CommandError> {
+        let (kind, recordingID) = command.rule
+        let current = run?.id
+        switch CommandRules.decide(kind, recordingID: recordingID, origin: origin,
+                                   state: commandState) {
+        case .refuse(let error):
+            return .failure(error)
+        case .already:
+            return .success(.init(outcome: .already, recordingID: recordingID ?? current))
+        case .cancelStart:
+            cancelStart(by: origin)
+            return .success(.init(outcome: .done, recordingID: current))
+        case .proceed:
+            break
+        }
+        switch command {
+        case .start(let request):
+            return start(request, origin: origin)
+        case .pause:
+            setPause { $0.pausedBy = origin }
+        case .resume:
+            setPause(by: origin) { $0.pausedBy = nil }
+        case .stop:
+            finishRecording(by: origin)
+        case .save:
+            saveClip(by: origin)
+            return .success(.init(outcome: .saving, recordingID: current))
+        }
+        return .success(.init(outcome: .done, recordingID: current))
+    }
+
+    private var commandState: CommandRules.State {
+        let stage: CommandRules.Stage = switch phase {
+        case .idle: isStarting ? .starting : .idle
+        case .selecting: .selecting
+        case .countdown: .countdown
+        case .recording: isUserPaused ? .paused : .recording
+        case .finishing: .finishing
+        }
+        return .init(stage: stage, recordingID: run?.id, endedIDs: Set(endedRuns))
+    }
+
+    func observeEvents(_ observer: @escaping (RecordingEvent) -> Void) {
+        eventObservers.append(observer)
+    }
+
+    private func emit(_ kind: RecordingEvent.Kind, by origin: CommandOrigin, run id: String) {
+        let event = RecordingEvent(recordingID: id, by: origin, kind: kind)
+        eventObservers.forEach { $0(event) }
+    }
+
+    /// The run is over; later commands naming it find it here.
+    private func endRun() {
+        guard let run else { return }
+        endedRuns.append(run.id)
+        endedRuns.removeFirst(max(endedRuns.count - 200, 0))
+        self.run = nil
+    }
+
+    private func failStart(_ reason: RecordingEvent.StartFailure, message: String? = nil,
+                           by origin: CommandOrigin? = nil) {
+        guard let run else { return }
+        endRun()
+        emit(.startFailed(reason, message: message), by: origin ?? run.origin, run: run.id)
+    }
+
+    // The user's controls.
+
     /// Primary click on the status item: repeat the last-used capture mode.
-    func recordDefault() {
-        switch defaultMode {
-        case .window: record(.focusedWindow)
-        case .display: recordFullScreenRemembered()
-        case .region: recordRegionRemembered()
-        case .pinned: recordSelectedWindowRemembered()
+    func recordDefault() { perform(.start(.last), origin: .user) }
+
+    func record(_ request: CaptureRequest) { perform(.start(.capture(request)), origin: .user) }
+
+    private func start(_ request: StartRequest,
+                       origin: CommandOrigin) -> Result<CommandResult, CommandError> {
+        // The user's controls lead to the onboarding window instead.
+        if origin.isAgent, !Prefs.debugMode, !CGPreflightScreenCaptureAccess() {
+            return .failure(.permissionMissing)
+        }
+        let run = Run(id: Self.newID(), origin: origin)
+        self.run = run
+        let opened: Bool
+        switch resolve(request) {
+        case .capture(let capture): return .success(launch(capture))
+        case .pickRegion: opened = selectRegion(for: origin)
+        case .pickWindow: opened = selectPinnedWindow(for: origin)
+        default: opened = pickScreen(for: origin)
+        }
+        guard opened else {
+            self.run = nil
+            return .failure(.failed("The picker is not available."))
+        }
+        return .success(.init(outcome: .awaitingUser, recordingID: run.id))
+    }
+
+    private static func newID() -> String {
+        String(UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "").prefix(12))
+    }
+
+    /// Remembered targets → what they stand for now: a capture, or the picker
+    /// if they are gone.
+    private func resolve(_ request: StartRequest) -> StartRequest {
+        switch request {
+        case .capture, .pickRegion, .pickWindow, .pickDisplay:
+            return request
+        case .last:
+            return switch defaultMode {
+            case .window: .capture(.focusedWindow)
+            case .display: resolve(.rememberedDisplay)
+            case .region: resolve(.rememberedRegion)
+            case .pinned: resolve(.rememberedWindow)
+            }
+        case .rememberedRegion:
+            return ModeMemory.usableRegion().map { .capture(.region($0.0, $0.1)) } ?? .pickRegion
+        case .rememberedWindow:
+            return ModeMemory.usablePinned().map { .capture(.pinnedWindow($0)) } ?? .pickWindow
+        case .rememberedDisplay:
+            return ModeMemory.usableDisplay().map { .capture(.display($0)) } ?? .pickDisplay
         }
     }
 
-    func record(_ request: CaptureRequest) {
-        guard phase == .idle, !isStarting else { return }
-        // Optional 3-2-1 before any capture mode starts. The target is
-        // resolved AFTER the count — "focused window" means the window
-        // focused when recording begins, not when it was requested.
+    /// The target of the current run is known. Optional 3-2-1 before any
+    /// capture mode starts. The target is resolved AFTER the count — "focused
+    /// window" means the window focused when recording begins, not when it was
+    /// requested.
+    @discardableResult
+    private func launch(_ request: CaptureRequest) -> CommandResult {
+        run?.mode = request.modeName
         if Prefs.countdownEnabled, let countdown {
             phase = .countdown
             countdown.begin(on: Self.targetScreen(for: request)) { [weak self] finished in
                 guard let self else { return }
                 self.phase = .idle
-                if finished { self.startRecording(request) }
+                if finished {
+                    self.startRecording(request)
+                } else {
+                    self.startCancelled()
+                }
             }
-            return
+            return .init(outcome: .countdown, recordingID: run?.id)
         }
         startRecording(request)
+        return .init(outcome: .starting, recordingID: run?.id)
     }
 
     func cancelCountdown() {
         guard phase == .countdown else { return }
-        countdown?.cancel() // fires the completion with finished = false
+        perform(.stop(), origin: .user)
+    }
+
+    private func cancelStart(by origin: CommandOrigin) {
+        run?.cancelledBy = origin
+        switch phase {
+        case .countdown:
+            countdown?.cancel() // fires the completion with finished = false
+        case .selecting:
+            regionSelector?.dismiss()
+            windowPicker?.dismiss()
+            screenPicker?.dismiss()
+            phase = .idle
+            startCancelled()
+        default:
+            break // `begin` looks at the flag
+        }
+    }
+
+    private func startCancelled() {
+        let origin = run?.cancelledBy ?? .user
+        failStart(origin.isAgent ? .cancelledByAgent : .cancelledByUser, by: origin)
     }
 
     /// The global rect a request will capture — the mapping the engine draws
@@ -205,10 +406,10 @@ final class AppState: ObservableObject {
     }
 
     private func startRecording(_ request: CaptureRequest) {
-        guard phase == .idle, !isStarting else { return }
+        guard phase == .idle, !isStarting, let run else { return }
         isStarting = true
-        Task {
-            defer { isStarting = false }
+        startup = Task {
+            defer { startup = nil }
             do {
                 let target: CaptureTarget
                 switch request {
@@ -243,47 +444,100 @@ final class AppState: ObservableObject {
                 case .focusedWindow:
                     break
                 }
+                isStarting = false
+                emit(.started(mode: request.modeName), by: run.origin, run: run.id)
+                return nil
             } catch {
                 currentPinned = nil
                 session?.remove()
                 session = nil
+                activeConfig = nil
+                captureAnchor = nil
                 inputOverlay?.stop()
-                presentError(error)
+                if error is CancellationError {
+                    isStarting = false
+                    startCancelled()
+                    return .cancelledByAgent
+                }
+                let reason = Self.startFailure(error)
+                if run.origin == .user {
+                    // Still "starting" until the alert is gone.
+                    failStart(reason, message: error.localizedDescription)
+                    presentError(error)
+                    isStarting = false
+                } else {
+                    isStarting = false
+                    failStart(reason, message: error.localizedDescription)
+                }
+                return reason
             }
         }
     }
 
+    private static func startFailure(_ error: Error) -> RecordingEvent.StartFailure {
+        switch error {
+        case ScrecError.noWindowToRecord, ScrecError.displayNotFound: .targetNotFound
+        case let error as SCStreamError where error.code == .userDeclined: .permissionMissing
+        default: .error
+        }
+    }
+
     /// ⌥-click on the status item, the ⌥ menu entry, or the pause hotkey.
-    /// PTS retiming in the engine turns the pause into a clean cut.
     func togglePause() {
-        guard phase == .recording, let engine else { return }
-        isUserPaused.toggle()
-        if isUserPaused {
+        perform(isUserPaused ? .resume() : .pause(), origin: .user)
+    }
+
+    /// Changes one of the two reasons to pause and tells the engine and the
+    /// observers if that makes a difference. PTS retiming in the engine turns
+    /// the pause into a clean cut.
+    /// `by` is who lifted a pause; who paused is in the state itself.
+    private func setPause(by origin: CommandOrigin = .system, resumesEngine: Bool = true,
+                          _ change: (AppState) -> Void) {
+        guard phase == .recording, let engine, let run else { return }
+        let wasPaused = isUserPaused || pinnedWindowGone
+        change(self)
+        let isPaused = isUserPaused || pinnedWindowGone
+        guard isPaused != wasPaused else { return }
+        if isPaused {
             engine.pause()
-        } else if !pinnedWindowGone {
+        } else if resumesEngine {
             engine.resume()
         }
         // Instant feedback; the engine's 1 Hz stats tick confirms right after.
-        stats.isPaused = isUserPaused || pinnedWindowGone
+        stats.isPaused = isPaused
+        let cause = isPaused ? pausedBy ?? .system : origin
+        let reason: RecordingEvent.PauseReason = switch cause {
+        case .user: .user
+        case .agent: .agent
+        case .system: .windowGone
+        }
+        emit(isPaused ? .paused(reason) : .resumed(reason), by: cause, run: run.id)
     }
+
+    func saveAndContinue() { perform(.save(), origin: .user) }
 
     /// Writes a clip while the recording goes on: the last stretch in ring
     /// mode, otherwise everything since the previous save. Nothing on this
     /// path may take the focus or ask a question.
-    func saveAndContinue() {
-        guard phase == .recording, let engine, let session else { return }
+    private func saveClip(by origin: CommandOrigin) {
+        guard phase == .recording, let engine, let session, let run else { return }
         let ring = (activeConfig?.ringSeconds ?? 0) > 0
         let now = Date()
         engine.requestClip { [weak self] clip in
-            // Nil: nothing recorded since the last save.
-            guard let self, let clip else { return }
+            guard let self else { return }
+            guard let clip else {
+                // Nothing recorded since the last save.
+                self.emit(.clipFailed(nil), by: origin, run: run.id)
+                return
+            }
             let date = ring ? now : self.partStarted
             self.partStarted = now
-            self.save(clip, date: date, session: session, ring: ring)
+            self.save(clip, date: date, session: session, ring: ring, run: run.id, by: origin)
         }
     }
 
-    private func save(_ clip: Clip, date: Date, session: FootageSession, ring: Bool) {
+    private func save(_ clip: Clip, date: Date, session: FootageSession, ring: Bool,
+                      run: String, by origin: CommandOrigin) {
         guard let config = activeConfig else { return }
         clipCount += 1
         let number = clipCount
@@ -305,19 +559,22 @@ final class AppState: ObservableObject {
                 }
                 let file = await Self.convertIfSmall(movie.url, duration: clip.duration,
                                                      config: config)
-                store.add(try store.place(file, in: session.storage, date: date))
+                let saved = store.add(try store.place(file, in: session.storage, date: date),
+                                      recordingID: run)
                 lastSaveError = nil
                 showSaveFeedback(.saved)
+                emit(.clipSaved(saved), by: origin, run: run)
             } catch {
                 Log.engine.error("save failed: \(error.localizedDescription)")
                 if ring {
                     // The footage is still in the ring; the next save has it.
                     clip.release()
                 } else {
-                    failedParts.append((clip, date))
+                    failedParts.append((clip, date, origin))
                 }
                 lastSaveError = error.localizedDescription
                 showSaveFeedback(.failed)
+                emit(.clipFailed(error.localizedDescription), by: origin, run: run)
             }
         }
     }
@@ -367,7 +624,16 @@ final class AppState: ObservableObject {
     }
 
     func stopRecording() {
-        guard phase == .recording, let engine, let session else { return }
+        guard phase == .recording else { return }
+        perform(.stop(), origin: .user)
+    }
+
+    /// `interruption` is why the system ended the recording, for the event.
+    private func finishRecording(by origin: CommandOrigin, interruption: String? = nil) {
+        guard phase == .recording, let engine, let session, let run else { return }
+        // Someone is there to answer questions, and a recording of a second
+        // was a slip of their hand.
+        let interactive = origin == .user || (origin == .system && run.origin == .user)
         windowTracker?.stop()
         pinnedTracker?.stop()
         passepartout?.hide()
@@ -376,7 +642,7 @@ final class AppState: ObservableObject {
         pinnedGeometryTimer?.invalidate()
         pinnedGeometryTimer = nil
         pendingPinnedSourceRect = nil
-        isUserPaused = false
+        pausedBy = nil
         pinnedWindowGone = false
         feedbackTimer?.invalidate()
         saveFeedback = nil
@@ -384,6 +650,10 @@ final class AppState: ObservableObject {
         finishingLabel = "saving…"
         Task {
             var keepsFootage = false
+            var ending = RecordingEvent.Ending.nothingNew
+            var notes = [interruption].compactMap { $0 }
+            /// Shown once the files are complete.
+            var alert: (error: Error, title: String, detail: String?)?
             do {
                 let result = try await engine.stop()
                 // Saves still being written come first, in order.
@@ -393,8 +663,13 @@ final class AppState: ObservableObject {
                 // recording is over.
                 for part in failedParts {
                     do {
-                        try await finish(part.clip, date: part.date, session: session,
-                                         notifies: false)
+                        let done = try await finish(part.clip, date: part.date, session: session,
+                                                    run: run.id, interactive: interactive,
+                                                    notifies: false)
+                        emit(.clipSaved(done.file), by: part.by, run: run.id)
+                        if let error = done.gifError, interactive {
+                            presentError(error, title: "GIF conversion failed")
+                        }
                     } catch {
                         keepsFootage = true
                         Log.engine.error("part not saved: \(error.localizedDescription)")
@@ -404,13 +679,19 @@ final class AppState: ObservableObject {
                     // Accidental start-stop — not worth keeping. Once
                     // something was saved it was no accident, however short
                     // the rest is.
-                    let tooShort = Prefs.discardShortRecordings && !hasSaves
+                    let tooShort = Prefs.discardShortRecordings && interactive && !hasSaves
                         && result.duration < 3
-                    if !tooShort {
+                    if tooShort {
+                        ending = .discarded
+                    } else {
                         let ring = (activeConfig?.ringSeconds ?? 0) > 0
                         do {
-                            try await finish(rest, date: ring ? Date() : partStarted,
-                                             session: session, notifies: true)
+                            let done = try await finish(rest, date: ring ? Date() : partStarted,
+                                                        session: session, run: run.id,
+                                                        interactive: interactive, notifies: true)
+                            ending = .saved(done.file)
+                            notes += done.notes
+                            alert = done.gifError.map { ($0, "GIF conversion failed", nil) }
                         } catch {
                             keepsFootage = true
                             throw error
@@ -421,63 +702,103 @@ final class AppState: ObservableObject {
                     throw ScrecError.writerFailed("a part of the recording could not be written")
                 }
             } catch {
-                presentError(error, title: keepsFootage
+                if case .saved = ending {
+                    notes.append("An earlier part could not be written. "
+                        + "screc tries again the next time it starts.")
+                } else {
+                    ending = .failed(error.localizedDescription)
+                }
+                alert = (error, keepsFootage
                     ? "The recording couldn't be saved" : "screc couldn't record",
-                    detail: keepsFootage
+                    keepsFootage
                         ? "The footage is kept. screc tries again the next time it starts — "
                             + "if the disk is full, free some space first."
                         : nil)
             }
+            let finished = RecordingEvent.Kind.finished(
+                ending, note: notes.isEmpty ? nil : notes.joined(separator: " "))
+            if let alert, interactive {
+                // The alert waits for the user; whoever waits for the file
+                // should not have to.
+                emit(finished, by: origin, run: run.id)
+                presentError(alert.error, title: alert.title, detail: alert.detail)
+            }
             if keepsFootage { session.abandon() } else { session.remove() }
             self.engine = nil
+            self.captureAnchor = nil
             self.session = nil
             self.activeConfig = nil
             self.joining = nil
             self.finishing = nil
             self.failedParts = []
             self.stats = RecordingStats()
+            endRun()
             self.phase = .idle
+            if alert == nil || !interactive {
+                // Last, so that whoever reacts to it can start again at once.
+                emit(finished, by: origin, run: run.id)
+            }
         }
     }
 
+    private struct Finished {
+        var file: RecordingEvent.File
+        /// What someone who could not be asked or alerted should know.
+        var notes: [String] = []
+        /// The recording itself succeeded; the MP4 was kept.
+        var gifError: Error?
+    }
+
     /// The end of a recording: like `save`, but with the status item showing
-    /// progress and with questions and alerts allowed.
-    private func finish(_ clip: Clip, date: Date, session: FootageSession,
-                        notifies: Bool) async throws {
-        guard let config = activeConfig else { return }
+    /// progress and, if the user is there, with questions and alerts allowed.
+    private func finish(_ clip: Clip, date: Date, session: FootageSession, run: String,
+                        interactive: Bool, notifies: Bool) async throws -> Finished {
+        guard let config = activeConfig else { throw CancellationError() }
         clipCount += 1
         finishingLabel = "saving…"
+        var notes: [String] = []
         let movie = try await ClipFinisher.movie(from: clip, number: clipCount, in: session)
         if movie.tracks.contains(.microphone) {
             finishingLabel = "mixing…"
             do {
                 try await mixMicrophone(into: movie, config: config)
             } catch {
-                presentMixdownFailure(error)
+                Log.engine.error("mic mix-down failed: \(error.localizedDescription)")
+                notes.append("The microphone could not be mixed in; "
+                    + "it is on a second audio track.")
+                if interactive { presentMixdownFailure(error) }
             }
         }
         var file = movie.url
         var gifError: Error?
-        if config.format == .gif,
-           confirmLargeGIF(frameEstimate: Self.gifFrames(clip.duration, config),
-                           cancelTitle: "Keep as MP4") {
-            finishingLabel = "converting…"
-            let gif = movie.url.deletingPathExtension().appendingPathExtension("gif")
-            do {
-                try await Self.convert(movie.url, to: gif, config: config,
-                                       onProgress: progressSink())
-                try? FileManager.default.removeItem(at: movie.url)
-                file = gif
-            } catch {
-                // The recording itself succeeded — keep the MP4 and say what
-                // failed.
-                gifError = error
+        if config.format == .gif {
+            let frames = Self.gifFrames(clip.duration, config)
+            let converts = interactive
+                ? confirmLargeGIF(frameEstimate: frames, cancelTitle: "Keep as MP4")
+                : frames <= Self.gifFrameWarningThreshold
+            if converts {
+                finishingLabel = "converting…"
+                let gif = movie.url.deletingPathExtension().appendingPathExtension("gif")
+                do {
+                    try await Self.convert(movie.url, to: gif, config: config,
+                                           onProgress: progressSink())
+                    try? FileManager.default.removeItem(at: movie.url)
+                    file = gif
+                } catch {
+                    // The recording itself succeeded — keep the MP4 and say
+                    // what failed.
+                    gifError = error
+                    notes.append("Kept as MP4: the GIF conversion failed "
+                        + "(\(error.localizedDescription)).")
+                }
+            } else {
+                notes.append("Kept as MP4: more than \(Self.gifFrameWarningThreshold) GIF frames.")
             }
         }
         let url = try store.place(file, in: session.storage, date: date)
-        store.add(url)
-        if notifies { Notifier.recordingFinished(url: url) }
-        if let gifError { presentError(gifError, title: "GIF conversion failed") }
+        let saved = store.add(url, recordingID: run)
+        if notifies { Notifier.recordingFinished(url: url, mayAsk: interactive) }
+        return Finished(file: saved, notes: notes, gifError: gifError)
     }
 
     private func mixMicrophone(into movie: ClipFinisher.Movie,
@@ -540,90 +861,74 @@ final class AppState: ObservableObject {
     // reuse what the mode last recorded, and only ask when that is gone.
 
     /// The last region, if its display still exists and still contains it.
-    func recordRegionRemembered() {
-        if let (displayID, rect) = ModeMemory.usableRegion() {
-            record(.region(displayID, rect))
-        } else {
-            selectRegion()
-        }
-    }
+    func recordRegionRemembered() { perform(.start(.rememberedRegion), origin: .user) }
 
     /// The previously selected window, re-located by app + title; falls back
     /// to the picker when it is not on screen.
-    func recordSelectedWindowRemembered() {
-        if let selection = ModeMemory.usablePinned() {
-            record(.pinnedWindow(selection))
-        } else {
-            selectPinnedWindow()
-        }
-    }
+    func recordSelectedWindowRemembered() { perform(.start(.rememberedWindow), origin: .user) }
 
     /// The last display, but only while the screen arrangement is unchanged —
     /// otherwise the stored id may now mean a different physical screen.
-    func recordFullScreenRemembered() {
-        if let displayID = ModeMemory.usableDisplay() {
-            record(.display(displayID))
-        } else {
-            pickScreen()
-        }
-    }
-
-    func pickScreen() {
-        guard phase == .idle, !isStarting, let screenPicker else { return }
-        phase = .selecting
-        screenPicker.begin(
-            onCommit: { [weak self] displayID in
-                guard let self else { return }
-                self.phase = .idle
-                self.record(.display(displayID))
-            },
-            onCancel: { [weak self] in
-                self?.phase = .idle
-            })
-    }
+    func recordFullScreenRemembered() { perform(.start(.rememberedDisplay), origin: .user) }
 
     // MARK: - Selection flows
 
-    func selectRegion() {
-        guard phase == .idle, !isStarting, let regionSelector else { return }
+    func pickScreen() { perform(.start(.pickDisplay), origin: .user) }
+    func selectRegion() { perform(.start(.pickRegion), origin: .user) }
+    func selectPinnedWindow() { perform(.start(.pickWindow), origin: .user) }
+
+    func cancelSelection() {
+        guard phase == .selecting else { return }
+        perform(.stop(), origin: .user)
+    }
+
+    // The pickers answer once: with a target, or with a cancellation. Only for
+    // the user does opening one take the focus.
+
+    private func pickScreen(for origin: CommandOrigin) -> Bool {
+        guard let screenPicker else { return false }
+        phase = .selecting
+        screenPicker.begin(
+            activates: origin == .user,
+            onCommit: { [weak self] in self?.picked(.display($0)) },
+            onCancel: { [weak self] in self?.pickCancelled() })
+        return true
+    }
+
+    private func selectRegion(for origin: CommandOrigin) -> Bool {
+        guard let regionSelector else { return false }
         phase = .selecting
         regionSelector.begin(
             preload: ModeMemory.usableRegion(),
+            activates: origin == .user,
             onRegionChanged: { displayID, rect in
                 // Remember as soon as it is drawn: cancelling the pick still
                 // leaves the region configured for next time.
                 ModeMemory.rememberRegion(display: displayID, rect: rect)
             },
-            onCommit: { [weak self] displayID, rect in
-                guard let self else { return }
-                self.phase = .idle
-                self.record(.region(displayID, rect))
-            },
-            onCancel: { [weak self] in
-                self?.phase = .idle
-            })
+            onCommit: { [weak self] in self?.picked(.region($0, $1)) },
+            onCancel: { [weak self] in self?.pickCancelled() })
+        return true
     }
 
-    func selectPinnedWindow() {
-        guard phase == .idle, !isStarting, let windowPicker else { return }
+    private func selectPinnedWindow(for origin: CommandOrigin) -> Bool {
+        guard let windowPicker else { return false }
         phase = .selecting
         windowPicker.begin(
-            onCommit: { [weak self] selection in
-                guard let self else { return }
-                self.phase = .idle
-                self.record(.pinnedWindow(selection))
-            },
-            onCancel: { [weak self] in
-                self?.phase = .idle
-            })
+            activates: origin == .user,
+            onCommit: { [weak self] in self?.picked(.pinnedWindow($0)) },
+            onCancel: { [weak self] in self?.pickCancelled() })
+        return true
     }
 
-    func cancelSelection() {
-        guard phase == .selecting else { return }
-        regionSelector?.dismiss()
-        windowPicker?.dismiss()
-        screenPicker?.dismiss()
+    private func picked(_ request: CaptureRequest) {
         phase = .idle
+        launch(request)
+    }
+
+    private func pickCancelled() {
+        phase = .idle
+        startCancelled()
     }
 
     // MARK: - Internals
@@ -654,12 +959,16 @@ final class AppState: ObservableObject {
             guard let self else { return }
             // Already .finishing? The user stopped simultaneously — nothing
             // was interrupted, so nothing to explain.
-            let wasRecording = self.phase == .recording
-            self.stopRecording()
-            guard wasRecording else { return }
+            guard self.phase == .recording else { return }
             if let scError = error as? SCStreamError, scError.code == .userStopped {
-                return // stopped via the system's capture indicator — normal
+                // Stopped via the system's capture indicator — normal.
+                self.finishRecording(by: .user)
+                return
             }
+            let startedByUser = self.run?.origin == .user
+            self.finishRecording(by: .system,
+                                 interruption: "Stopped early: \(error.localizedDescription)")
+            guard startedByUser else { return }
             NSApp.activate()
             let alert = NSAlert()
             if case ScrecError.diskFull = error {
@@ -673,9 +982,15 @@ final class AppState: ObservableObject {
                 + "\n\nThe footage captured so far has been saved."
             alert.runModal()
         }
+        captureAnchor = CaptureAnchorWindow.show()
         try await engine.start()
+        if run?.cancelledBy != nil {
+            _ = try? await engine.stop()
+            throw CancellationError()
+        }
         partStarted = Date()
         self.engine = engine
+        onExclusionChange?()
         // So the status item has its final width from the start.
         stats = RecordingStats(ringLength: TimeInterval(config.ringSeconds))
         phase = .recording
@@ -718,9 +1033,7 @@ final class AppState: ObservableObject {
                     self?.pinnedFrameChanged(frame)
                 },
                 onGone: { [weak self] in
-                    self?.pinnedWindowGone = true
-                    self?.engine?.pause()
-                    self?.stats.isPaused = true
+                    self?.setPause { $0.pinnedWindowGone = true }
                     self?.passepartout?.update(hole: nil)
                 },
                 onReturn: { [weak self] windowID, frame in
@@ -779,7 +1092,8 @@ final class AppState: ObservableObject {
 
     private func pinnedWindowReturned(windowID: CGWindowID, frame: NSRect) {
         guard phase == .recording, let selection = currentPinned else { return }
-        pinnedWindowGone = false
+        // The engine resumes once it has been pointed at the window.
+        setPause(resumesEngine: false) { $0.pinnedWindowGone = false }
         currentPinned?.windowID = windowID
         currentPinned?.frame = frame
         guard let screen = Self.screenContaining(frame) else { return }
@@ -893,7 +1207,6 @@ final class AppState: ObservableObject {
 
     /// The two-track original is kept — still fully playable in QuickTime.
     private func presentMixdownFailure(_ error: Error) {
-        Log.engine.error("mic mix-down failed: \(error.localizedDescription)")
         NSApp.activate()
         let alert = NSAlert()
         alert.messageText = "Microphone mix-down failed"
@@ -1025,6 +1338,30 @@ final class AppState: ObservableObject {
             return .window
         default:
             return initialDefaultMode
+        }
+    }
+}
+
+extension AppState.Command {
+    fileprivate var rule: (kind: CommandRules.Command, recordingID: String?) {
+        switch self {
+        case .start: (.start, nil)
+        case .pause(let id): (.pause, id)
+        case .resume(let id): (.resume, id)
+        case .stop(let id): (.stop, id)
+        case .save(let id): (.save, id)
+        }
+    }
+}
+
+extension AppState.CaptureRequest {
+    /// As agents know it.
+    var modeName: String {
+        switch self {
+        case .focusedWindow: "focused_window"
+        case .display: "display"
+        case .region: "region"
+        case .pinnedWindow: "window"
         }
     }
 }

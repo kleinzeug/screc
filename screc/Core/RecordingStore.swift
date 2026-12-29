@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Security
 
@@ -17,6 +18,9 @@ final class RecordingStore {
         /// Put together at launch from what a crash left behind. Optional so
         /// that lists written by older builds still decode.
         var recovered: Bool?
+        /// `fileID(for:)` when it was added, and the run that produced it.
+        var fileID: String?
+        var recordingID: String?
 
         var url: URL { URL(fileURLWithPath: path) }
         var name: String { url.lastPathComponent }
@@ -232,11 +236,25 @@ final class RecordingStore {
         persist()
     }
 
-    func add(_ url: URL, recovered: Bool = false) {
+    /// Names a file for agents. Derived from the file, so that entries that
+    /// scrolled out of the recents, or that an older build wrote, have one too.
+    static func fileID(for url: URL) -> String {
+        let path = resolvedPath(url.path)
+        let created = (try? FileManager.default.attributesOfItem(atPath: path))?[.creationDate]
+            as? Date
+        let key = "\(path)|\(created?.timeIntervalSince1970 ?? 0)"
+        return SHA256.hash(data: Data(key.utf8)).prefix(8)
+            .map { String(format: "%02x", $0) }.joined()
+    }
+
+    @discardableResult
+    func add(_ url: URL, recovered: Bool = false, recordingID: String? = nil) -> RecordingEvent.File {
         let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
         let bytes = (attributes?[.size] as? NSNumber)?.int64Value ?? 0
+        let fileID = Self.fileID(for: url)
         recordings.insert(Recording(path: url.path, date: Date(), bytes: bytes,
-                                    recovered: recovered ? true : nil), at: 0)
+                                    recovered: recovered ? true : nil,
+                                    fileID: fileID, recordingID: recordingID), at: 0)
         while recordings.count > Self.maxEntries {
             // Entry only — the file stays on disk and moves to the
             // "Older Recordings" submenu. Deleting here would silently
@@ -244,6 +262,7 @@ final class RecordingStore {
             recordings.removeLast()
         }
         persist()
+        return .init(fileID: fileID, recordingID: recordingID, url: url)
     }
 
     struct OlderFile {

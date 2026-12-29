@@ -257,7 +257,7 @@ private enum PrimingMarker {
             try writeSilence(to: url)
             let asset = AVURLAsset(url: url)
             let reader = try AVAssetReader(asset: asset)
-            guard let track = asset.tracks(withMediaType: .audio).first else { return nil }
+            guard let track = audioTrack(of: asset) else { return nil }
             let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
             reader.add(output)
             reader.startReading()
@@ -271,6 +271,18 @@ private enum PrimingMarker {
             Log.engine.error("priming marker: \(error.localizedDescription)")
             return nil
         }
+    }
+
+    /// Waits for the answer; joining happens on a queue of its own.
+    private static func audioTrack(of asset: AVURLAsset) -> AVAssetTrack? {
+        nonisolated(unsafe) var track: AVAssetTrack?
+        let done = DispatchSemaphore(value: 0)
+        asset.loadTracks(withMediaType: .audio) { tracks, _ in
+            track = tracks?.first
+            done.signal()
+        }
+        done.wait()
+        return track
     }
 
     private static func writeSilence(to url: URL) throws {

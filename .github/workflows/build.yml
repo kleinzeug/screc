@@ -23,9 +23,12 @@ jobs:
           # Tags are needed: the version is stamped from `git describe`.
           fetch-depth: 0
 
+      # The MCP SDK needs Swift 6.2.3, which is Xcode 26.2 or later.
       - name: Toolchain
         run: |
           sw_vers
+          newest=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          sudo xcode-select -s "$newest"
           xcodebuild -version
 
       - name: Install XcodeGen

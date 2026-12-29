@@ -20,6 +20,10 @@ packages:
     # Pinned exactly: Package.resolved lives inside the gitignored xcodeproj,
     # so this is the only reproducibility anchor a clean clone has.
     exactVersion: 2.4.0
+  # The official SDK for the agent interface.
+  swift-sdk:
+    url: https://github.com/modelcontextprotocol/swift-sdk
+    exactVersion: 1.0.0
 targets:
   screc:
     type: application
@@ -32,6 +36,8 @@ targets:
       AppStore: Config/appstore.xcconfig
     dependencies:
       - package: KeyboardShortcuts
+      - package: swift-sdk
+        product: MCP
     scheme:
       testTargets:
         - screcTests
@@ -83,6 +89,20 @@ targets:
       - path: screc/Core/DefaultsKey.swift
       - path: screc/UI/RectAdjust.swift
       - path: screc/UI/RecordingClick.swift
+      - path: screc/Core/RecordingCommand.swift
+      - path: screc/Core/RecordingEvent.swift
+      # The agent interface up to, but without, the MCP SDK and AppKit.
+      - path: screc/Agent/AgentJSON.swift
+      - path: screc/Agent/AgentEventLog.swift
+      - path: screc/Agent/AgentSecret.swift
+      - path: screc/Agent/AgentPairings.swift
+      - path: screc/Agent/AgentTickets.swift
+      - path: screc/Agent/AgentHTTPParser.swift
+      - path: screc/Agent/AgentArguments.swift
+      - path: screc/Agent/AgentToolCatalog.swift
+      - path: screc/Agent/AgentCallError.swift
+      - path: screc/Agent/AgentCards.swift
+      - path: screc/Agent/AgentSetupText.swift
       # The footage pipeline: real encoders, but no screen capture.
       - path: screc/Core/ChunkLedger.swift
       - path: screc/Core/ChunkFile.swift

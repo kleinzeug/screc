@@ -1016,3 +1016,169 @@ Read on 2026-12-29:
 [App Review Guidelines](https://developer.apple.com/app-store/review/guidelines/),
 [App privacy details](https://developer.apple.com/app-store/app-privacy-details/),
 [Oomph](https://github.com/kleinzeug/oomph).
+
+# Implementation log
+
+Milestones 0–6 and 9–11 were built on `wip/agent-interface` (2026-12-29, unattended), started from
+`main` at `4ed527a`. The user combines it with `feature/streaming-and-agents`.
+
+### 0. Baseline
+T passed before any change: 74 tests. The only warning was the deprecated
+`tracks(withMediaType:)` in `ClipJoiner.swift`; it now uses the completion handler version.
+Debug tests and a Release build are free of compiler warnings.
+
+### 1. Commands and events
+T passes (79 tests). `CommandRules.decide` is the pure function; `AppState.perform` acts on it and
+every user control goes through it. Choices made here:
+
+- Stopping a run that has not started recording yet (picker open, countdown, capture being set up)
+  cancels it. For that there is one more `recording.start_failed` reason: `cancelled_by_agent`.
+- Opening a picker for an agent does not activate screc, so **Esc reaches the picker only after a
+  click into it**. The stop hotkeys, the status item and its menu cancel it at once.
+- "No questions, no alerts, no 3-second rule" follows who *stopped*. If screc itself had to stop
+  (window or disk gone), it follows who started. Someone other than the user gets what they would
+  have been told as `note`.
+- A recording started by an agent is remembered like any other: `last` and the right-click repeat it.
+- A refused command is not remembered under its `request_id`, so a retry after `busy` can succeed.
+- The "Recording saved" banner never asks for the notification permission on behalf of an agent.
+- `file_id` is derived from path and creation date, so older files have one as well.
+  `recording_id` is only known for the ten entries of the recents list.
+
+`runModal`/`activate` review: `begin`'s alert needs a run started by the user; `presentError`,
+`confirmLargeGIF` and `presentMixdownFailure` are behind `interactive` or `run.origin == .user`, or
+belong to menu actions; the pickers take `activates`.
+
+### 2. Exclusion: **unverified**
+T passes. `tools/exclusion-check.swift` builds and was run once: `UNVERIFIED: the display is off`
+(exit code 2), before touching ScreenCaptureKit. **The user has to run it with the screen on**; the
+command is at the top of the file. It uses the app's own anchor window and lookup code, not a copy.
+Until it prints `PASS` four times, milestone 10 stays behind `AppState.ownWindowsExcluded`.
+
+- If screc is not listed within a second of showing the anchor, the recording starts anyway, as it
+  did before, and `ownWindowsExcluded` is false.
+- No changelog entry yet: whether a window opened later really was recorded before is unproven too.
+
+### 3. Pure core
+T passes (114 tests, 35 of them new). Choices made here:
+
+- `AgentArguments` checks calls against the tool's own input schema, so schema and rules cannot
+  drift apart. `AgentToolCatalog.swift` holds descriptions and schemas, for the tools built so far.
+- Rules beyond the schema: arguments that do not belong to the chosen `mode` are refused, and so is
+  `display_id` with `region` but no rectangle.
+- A ninth open wait of one tool is refused with a new error code, `too_many_waits`.
+- The HTTP parser refuses duplicate `Host`, `Origin`, `Authorization` and `Content-Length` headers
+  and any `Transfer-Encoding`.
+- Event log, pairings and tickets are locked objects off the main actor, so an open alert cannot
+  hold up a wait.
+
+### 4. Server
+T, a Release build and the smoke test (59 checks) pass; the test build is sandboxed, so the
+entitlement is proven. `tools/agent-smoke.py path/to/agenttest.app` starts and ends the app itself
+and refuses anything but a sandboxed build named `app.screc.agenttest`.
+
+- Launch the test build with `-notifyOnFinish NO` as well: the first finished recording would
+  otherwise ask for the notification permission of the new bundle ID.
+- `/debug/…` (`AgentDebug.swift`, DEBUG only, behind the token) lets the smoke test play the user
+  and switch the interface off and on. None of it is in the Release binary (`strings` and
+  `nm` find it in the Debug build only).
+- `get_status` reads the cursor before the status, so nothing can fall between them, and falls back
+  to the last known status after a second if an open alert blocks the main actor.
+- There is no switch in Settings before milestone 11. Until then only the defaults key
+  `agentInterfaceEnabled` turns the interface on, and no tool can be paired.
+- CI selects the newest installed Xcode. Not run: nothing was pushed.
+
+### 5. Reading and waiting
+T and the smoke groups `reading` and `waiting` pass, with synthetic recordings. "Two tools" are two
+clients with two tokens, one per protocol era, using the same JSON-RPC ID.
+
+- The SDK sends the response headers together with the first message. A client without a progress
+  token therefore sees nothing at all until the wait ends.
+- `list_targets` asks `NSScreen` and `CGWindowListCopyWindowInfo`, not ScreenCaptureKit, so it never
+  raises the permission dialog. Without the permission, window titles are empty.
+- `paused_by` in the status can also be `agent`; the plan's table lists only the user and the window.
+- `clip.failed` has `nothing_new: true` instead of an error if there was nothing to save.
+- `download_url` and the wording about it are left out until tickets are served (milestone 9).
+- Files are described from the file itself on every call, not from stored values.
+- No changelog entries for milestones 4 to 6: users cannot switch the interface on before the
+  settings pane of milestone 11.
+
+### 6. Control
+T, a Release build and the whole smoke test (171 checks in eight groups) pass, with synthetic
+recordings only: real capture through the agent interface has not been tried.
+
+- `start_recording` answers `recording` only once capture runs. If that fails, the answer is the
+  error, and `recording.start_failed` is sent as well.
+- Named targets are checked before anything starts: an unknown ID is `target_not_found`, a region
+  that reaches outside its display is `invalid_arguments`.
+- While an open alert blocks the main actor, commands are refused with `busy` after five seconds and
+  dropped. Queued, they would start a recording whenever the user answers the alert.
+- `request_id` counts per pairing and tool; for `control_recording` also per action and recording,
+  so that one ID used for two different things does not return the wrong answer. It works for
+  pause, resume and stop too. Answers of failed calls are not kept.
+- Settings are applied like an entry of the recent settings (`SettingsHistory.recall`), so an open
+  Settings window follows.
+- In Debug builds the router asks the main actor only for `/debug/` paths. Asking for every request
+  had hidden that the interface answers during an alert.
+- While capture is being set up, the state is `countdown`; the plan has no word for it, and `idle`
+  would contradict the `busy` that a second start gets then.
+- Extra error code `disconnected`: the user has unpaired the tool while it was waiting.
+- App size: the unstripped universal Release app grew from 8 to 40 MB, almost all of it the SDK and
+  its dependencies (it also adds `swift-crypto_Crypto.bundle`). Stripped, the binary is 19 MB for
+  both architectures together.
+- Open: `sort -V` in the CI step may pick a beta Xcode if the runner has one.
+
+### 9. File downloads
+Smoke group `downloads` (39 checks) passes.
+
+- Every answer that mentions a file issues new addresses, at most 500 per tool; the oldest goes
+  first. Disconnecting a tool also ends downloads under way, running out does not.
+- Expired, revoked and invented tickets, and files deleted since, are all the same 404.
+- `/files/` needs no token but passes the same Host and Origin checks as everything else.
+
+### 10. Notification panel
+T passes (10 tests for the pure rules); the smoke group `cards` (24 checks) passes. The cards were
+rendered to a picture and looked at, light and dark.
+
+- **The exclusion check with the real panel has not been done**, as milestone 2 is still unverified.
+- `ownWindowsExcluded` now also says "not known yet", while the capture of a whole screen or region
+  is being set up. The panel hides then, so a card that is already open blinks when such a recording
+  starts. If screc turns out not to be excluded, cards stay hidden until the recording ends, and new
+  ones are refused with the extra error code `unavailable`.
+- **Not verified: that a card leaves the frontmost app alone.** That is this milestone's stop
+  condition, but the screen was locked, and then `loginwindow` is in front whatever screc does. The
+  smoke test says so and checks it when run unlocked. The panel cannot become key before a click on a
+  text field, and nothing activates screc. Clicking, typing, Return and Esc are untried.
+- **Missing: the menu row *Agent Questions (1)*.** It belongs in `StatusItemController`, which the
+  other branch is changing. Until then a question can only be reached with the pointer.
+- An ID goes on working after its card has left, so an agent can keep one card for one job. Progress
+  does not bring back a card that the user has dismissed; a question or a result does.
+- An answered question leaves at once. A dismissed card of any state sends `panel.dismissed`.
+- "2 more" is a button that shows all cards. A list taller than the screen scrolls.
+- A finished card's 12 seconds start when it is visible, not when it was sent.
+- Invisible characters that reorder or hide text are removed from everything an agent writes.
+- Cards are answered in tests through `/debug/answer-card` instead of a defaults key.
+- With the screen locked, the window server reports every window scaled by 0.9. The smoke test takes
+  the position from the app, and only level and visibility from the window server.
+
+### 11. Settings
+T passes. The smoke group `setup` (26 checks) runs the generated commands with the installed
+`claude` 2.1.358 and `codex` 0.153.4 in zsh and bash, with temporary `HOME`, `CLAUDE_CONFIG_DIR` and
+`CODEX_HOME`: twice in a row, next to other entries, and without any configuration. `claude mcp get`
+connects to the test build. The section was rendered in five states and looked at. In a picture of the
+whole window, *Revert* and *Apply* are still disabled after connecting; `SettingsDraft` contains
+nothing of this section.
+
+- The disclosure leaves out "see the recorded area live" and "watching". Milestone 8 has to add both.
+- The skill (`screc/Resources/agent-skill.md`) names only tools that exist. Milestones 7 and 8 add
+  their section "Seeing the screen"; a test fails if the skill or the server instructions name a tool
+  that is not in the catalog.
+- The commands respect `CLAUDE_CONFIG_DIR`, create `~/.codex` if it is missing, and set `config.toml`
+  to 0600, because `cat >>` alone would create it readable for everyone.
+- The copied setup is marked `org.nspasteboard.ConcealedType`, so clipboard managers do not keep it.
+- *Cancel* takes the token back and replaces *Disconnect* while the setup can still be copied. Closing
+  Settings forgets the setup; the tool keeps waiting and *New Setup…* makes another one.
+- *Change Port…* is offered if the port is taken. It has only been compiled, not tried.
+- The tests never touch the clipboard, so the copy buttons themselves are untried.
+- This commit also contains a correction to milestone 10: the panel gives the keyboard back when the
+  card being typed into goes away by itself.
+- Not tried: that pairings survive a relaunch, because test pairings are never saved.
