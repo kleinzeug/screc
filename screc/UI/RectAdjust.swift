@@ -117,6 +117,38 @@ struct RectDrag {
     }
 }
 
+/// What pressing the mouse in the region picker does. Pure, so the rule that
+/// protects an existing selection is testable:
+///  - on the selection: adjust it
+///  - outside it (or on a screen without one while another has it): nothing,
+///    unless ⇧ is held at mouse-down, which draws a new one
+///  - with no selection on any screen: draw one
+enum RegionPress: Equatable {
+    case ignore
+    case adjust(RectDrag.Mode)
+    /// Becomes a new selection once the mouse has moved (`isDrag`). Released
+    /// before that it is a click: the whole screen if there is no selection
+    /// yet, otherwise nothing.
+    case create
+
+    /// Smaller than this, in points on either side, is not a selection.
+    static let minimumSize: CGFloat = 10
+
+    static func decide(at point: NSPoint, selection: NSRect?, selectionExists: Bool,
+                       shift: Bool, overPanel: Bool) -> RegionPress {
+        if overPanel { return .ignore }
+        if let selection, let mode = RectDrag.hitTest(point: point, rect: selection) {
+            return .adjust(mode)
+        }
+        return selectionExists && !shift ? .ignore : .create
+    }
+
+    /// Has the mouse moved far enough from the press to mean a drag?
+    static func isDrag(from start: NSPoint, to point: NSPoint) -> Bool {
+        max(abs(point.x - start.x), abs(point.y - start.y)) >= 4
+    }
+}
+
 /// Shared drawing for the adjustable-rect UI: resize handles, the centered
 /// "W × H" label, and the dragged-element coordinate chip at the mouse.
 /// Coordinates are shown top-left-origin relative to a container (screen or

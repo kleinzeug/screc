@@ -18,7 +18,7 @@ subscription.
 |---|---|
 | Focused window | follows focus as you switch windows |
 | Selected window | one pinned window, optionally a sub-region inside it — survives the window closing and reopening |
-| Screen region | drag it out, then nudge edges and corners (⇧ locks aspect, ⌥ mirrors) |
+| Screen region | drag it out, then nudge edges and corners (⇧ locks aspect, ⌥ mirrors); ⇧-drag outside it to draw a new one |
 | Full screen | per display |
 
 Global hotkeys, all rebindable in Settings:

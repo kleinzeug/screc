@@ -38,6 +38,9 @@ enum RecPanel {
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.isReleasedWhenClosed = false
+        // Every adjustment replaces the panel; a fading old one would linger
+        // next to the new one.
+        panel.animationBehavior = .none
         return panel
     }
 

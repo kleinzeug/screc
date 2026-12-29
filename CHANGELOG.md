@@ -2,6 +2,15 @@
 
 All notable changes to screc. Versions follow [semantic versioning](https://semver.org).
 
+## Unreleased
+
+### Changed
+
+- **A region you have drawn stays put.** Clicking or dragging outside it no
+  longer replaces it; hold ⇧ while dragging to draw a new one. The overlay
+  says so, and the cursor shows which of the two you would get. A region on
+  another screen counts too.
+
 ## 1.0.0
 
 First public release.

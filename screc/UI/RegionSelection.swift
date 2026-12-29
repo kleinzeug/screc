@@ -4,10 +4,11 @@ import SwiftUI
 /// Region drag-select: one borderless overlay window per screen dims
 /// everything; the user drags a rectangle, then can adjust it (edges,
 /// corners, move; ⌥ mirror, ⇧ aspect lock) before confirming via the
-/// floating REC panel or Enter. Esc cancels; a drag outside the selection
-/// starts a new one. The overlay intercepts all clicks until REC — only the
-/// recording passe-partout that follows is click-through. None of it appears
-/// in a recording: the capture filter excludes screc's own application.
+/// floating REC panel or Enter. Esc cancels. Once a selection exists, on any
+/// screen, only a ⇧-drag outside it starts a new one — see RegionPress. The
+/// overlay intercepts all clicks until REC — only the recording passe-partout
+/// that follows is click-through. None of it appears in a recording: the
+/// capture filter excludes screc's own application.
 ///
 /// The committed rect is display-local, top-left origin, in points — exactly
 /// what `SCStreamConfiguration.sourceRect` expects (AppKit rects are
@@ -40,6 +41,13 @@ final class RegionSelectionController {
             window.selectionView.forcedAspect = forcedAspect
             window.selectionView.onDragBegan = { [weak self] in
                 self?.dragBegan(on: window)
+            }
+            window.selectionView.onDragAborted = { [weak self] in self?.dragAborted() }
+            window.selectionView.selectionExists = { [weak self] in
+                self?.currentSelection != nil
+            }
+            window.selectionView.onModifiersChanged = { [weak self] in
+                self?.windows.forEach { $0.selectionView.refreshCursor() }
             }
             window.selectionView.onSelectionChanged = { [weak self] rect in
                 self?.selectionChanged(on: screen, rect: rect)
@@ -99,12 +107,30 @@ final class RegionSelectionController {
         }
     }
 
+    /// A new-selection drag that ended too small to be one: put back what it
+    /// had cleared.
+    private func dragAborted() {
+        guard let (screen, rect) = currentSelection else { return }
+        for window in windows {
+            if window.targetScreen == screen {
+                window.selectionView.setSelection(rect)
+            } else {
+                window.selectionView.clearSelection()
+            }
+        }
+        showRecPanel(for: rect, on: screen)
+    }
+
     /// Called on drag end — both after the initial placement and after every
     /// adjustment.
     private func selectionChanged(on screen: NSScreen, rect: NSRect) {
         currentSelection = (screen, rect)
         onRegionChanged?(screen.displayID, Self.displayLocal(rect, on: screen))
         showRecPanel(for: rect, on: screen)
+        // The other screens now show the ⇧-drag hint and the arrow cursor.
+        for window in windows {
+            window.selectionView.selectionExistenceChanged()
+        }
     }
 
     /// AppKit bottom-left origin → SCK top-left origin, display-local.
@@ -180,6 +206,14 @@ private final class SelectionWindow: NSWindow {
 
 private final class SelectionView: NSView {
     var onDragBegan: (() -> Void)?
+    /// A new-selection drag ended without producing a usable rect while an
+    /// older selection existed; the controller restores that one.
+    var onDragAborted: (() -> Void)?
+    /// Is there a selection on ANY screen?
+    var selectionExists: (() -> Bool)?
+    /// ⇧ went down or up. Only the key window hears about it, while the mouse
+    /// may be over another screen's overlay — so the controller fans it out.
+    var onModifiersChanged: (() -> Void)?
     /// Fired on drag end with the final rect (placement or adjustment).
     var onSelectionChanged: ((NSRect) -> Void)?
     var onCommit: (() -> Void)?
@@ -189,12 +223,11 @@ private final class SelectionView: NSView {
     /// Does this screen point belong to the floating REC panel? The panel
     /// sits a window level above, so its clicks never reach this view — but
     /// if anything ever put the overlay on top again, a click aimed at REC
-    /// would land here *outside* the selection and reset it to the whole
-    /// screen. Swallowing those clicks makes that outcome impossible rather
-    /// than merely unlikely.
+    /// would land here instead of on the button. RegionPress ignores those.
     var isOverRecPanel: ((NSPoint) -> Bool)?
 
-    private var swallowingPanelClick = false
+    private var press = RegionPress.ignore
+    private var pressPoint = NSPoint.zero
     private var creationStart: NSPoint?
     private var adjustDrag: RectDrag?
     private var lastDragPoint: NSPoint?
@@ -203,6 +236,7 @@ private final class SelectionView: NSView {
     }
 
     private var isDragging: Bool { creationStart != nil || adjustDrag != nil }
+    private var anySelectionExists: Bool { selection != nil || selectionExists?() == true }
 
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -220,63 +254,100 @@ private final class SelectionView: NSView {
     }
 
     /// Cursor follows what a drag would do at this point: resize on the
-    /// edges and corners, move inside, crosshair everywhere else.
+    /// edges and corners, move inside, crosshair where a new selection can be
+    /// drawn, arrow where nothing would happen.
     override func mouseMoved(with event: NSEvent) {
         guard !isDragging else { return }
-        cursor(for: convert(event.locationInWindow, from: nil)).set()
+        cursor(for: convert(event.locationInWindow, from: nil),
+               shift: event.modifierFlags.contains(.shift)).set()
     }
 
-    private func cursor(for point: NSPoint) -> NSCursor {
-        guard let selection, let mode = RectDrag.hitTest(point: point, rect: selection)
-        else { return .crosshair }
-        switch mode {
-        case .move:
+    override func flagsChanged(with event: NSEvent) {
+        super.flagsChanged(with: event)
+        onModifiersChanged?()
+    }
+
+    /// Re-evaluates the cursor without a mouse event, if the mouse is here.
+    func refreshCursor() {
+        guard !isDragging, let window,
+              NSMouseInRect(NSEvent.mouseLocation, window.frame, false),
+              isOverRecPanel?(NSEvent.mouseLocation) != true
+        else { return }
+        let point = convert(window.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
+        cursor(for: point, shift: NSEvent.modifierFlags.contains(.shift)).set()
+    }
+
+    func selectionExistenceChanged() {
+        window?.invalidateCursorRects(for: self)
+        needsDisplay = true
+    }
+
+    private func cursor(for point: NSPoint, shift: Bool) -> NSCursor {
+        switch RegionPress.decide(at: point, selection: selection,
+                                  selectionExists: anySelectionExists,
+                                  shift: shift, overPanel: false) {
+        case .create:
+            return .crosshair
+        case .ignore:
+            return .arrow
+        case .adjust(.move):
             return .openHand
-        case .resize(let ex, let ey):
+        case .adjust(.resize(let ex, let ey)):
             if ex != 0 && ey != 0 {
                 return RegionCursors.corner(ex: ex, ey: ey)
             }
             return ex != 0 ? .resizeLeftRight : .resizeUpDown
-    }
+        }
     }
 
     func clearSelection() {
         selection = nil
-        swallowingPanelClick = false
+        press = .ignore
         creationStart = nil
         adjustDrag = nil
         lastDragPoint = nil
     }
 
     override func resetCursorRects() {
-        if selection == nil {
+        if !anySelectionExists {
             addCursorRect(bounds, cursor: .crosshair)
         }
     }
 
     override func mouseDown(with event: NSEvent) {
-        if let screenPoint = window?.convertPoint(toScreen: event.locationInWindow),
-           isOverRecPanel?(screenPoint) == true {
-            swallowingPanelClick = true
-            return
-        }
         let point = convert(event.locationInWindow, from: nil)
-        onDragBegan?()
-        if let selection, let mode = RectDrag.hitTest(point: point, rect: selection) {
+        let overPanel = (window?.convertPoint(toScreen: event.locationInWindow))
+            .map { isOverRecPanel?($0) == true } ?? false
+        press = RegionPress.decide(at: point, selection: selection,
+                                   selectionExists: anySelectionExists,
+                                   shift: event.modifierFlags.contains(.shift),
+                                   overPanel: overPanel)
+        switch press {
+        case .ignore:
+            return
+        case .adjust(let mode):
+            guard let selection else { return }
+            onDragBegan?()
             adjustDrag = RectDrag(mode: mode, startRect: selection, startPoint: point)
             if case .move = mode { NSCursor.closedHand.set() }
-        } else {
-            // Outside the existing selection: start a fresh one.
-            creationStart = point
-            selection = nil
+            lastDragPoint = point
+            needsDisplay = true
+        case .create:
+            // Nothing is cleared yet: until the mouse has really moved this
+            // is a click, and a click never touches an existing selection.
+            break
         }
-        lastDragPoint = point
-        needsDisplay = true
+        pressPoint = point
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard !swallowingPanelClick else { return }
+        guard press != .ignore else { return }
         let point = convert(event.locationInWindow, from: nil)
+        if press == .create, creationStart == nil {
+            guard RegionPress.isDrag(from: pressPoint, to: point) else { return }
+            onDragBegan?()
+            creationStart = pressPoint
+        }
         lastDragPoint = point
         if let drag = adjustDrag {
             // Forced aspect behaves like a permanently held ⇧ (the start rect
@@ -304,10 +375,9 @@ private final class SelectionView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
-        guard !swallowingPanelClick else {
-            swallowingPanelClick = false
-            return
-        }
+        let finished = press
+        press = .ignore
+        guard finished != .ignore else { return }
         defer {
             creationStart = nil
             adjustDrag = nil
@@ -320,7 +390,18 @@ private final class SelectionView: NSView {
             }
             return
         }
-        guard let rect = selection, rect.width >= 10, rect.height >= 10 else {
+        let drawn = creationStart != nil ? selection : nil
+        guard let rect = drawn,
+              rect.width >= RegionPress.minimumSize, rect.height >= RegionPress.minimumSize
+        else {
+            // Asks the controller, not this view: `selection` is the rejected
+            // scrap at this point.
+            if selectionExists?() == true {
+                // A ⇧-click, or a ⇧-drag that came to nothing: the selection
+                // that was there stays.
+                if creationStart != nil { onDragAborted?() }
+                return
+            }
             // A click rather than a drag: start from the whole screen, which
             // can then be resized down. With Force Aspect Ratio on, use the
             // largest centered rect of that ratio instead of the raw bounds.
@@ -348,7 +429,10 @@ private final class SelectionView: NSView {
         case 53: // Esc (also covered by cancelOperation)
             onCancel?()
         case 36, 76: // Return / Enter confirm an existing selection
-            if selection != nil { onCommit?() }
+            guard !isDragging else { return }
+            // Not gated on this view's own selection: it may be on another
+            // screen while this overlay is key. Without one, commit is a no-op.
+            onCommit?()
         default:
             super.keyDown(with: event)
         }
@@ -359,7 +443,12 @@ private final class SelectionView: NSView {
         bounds.fill()
 
         guard let rect = selection else {
-            drawHint()
+            if anySelectionExists {
+                drawNewSelectionHint(avoiding: nil)
+            } else {
+                drawHint("Drag to select the region to record   ·   Esc cancels",
+                         at: NSPoint(x: bounds.midX, y: bounds.midY), fontSize: 15)
+            }
             return
         }
         // Punch the selection out of the dim layer, then lay an almost
@@ -379,6 +468,7 @@ private final class SelectionView: NSView {
 
         if !isDragging {
             AdjustChrome.drawHandles(for: rect)
+            drawNewSelectionHint(avoiding: rect)
         }
         if isDragging, let mouse = lastDragPoint {
             AdjustChrome.drawSizeLabel(centeredIn: rect)
@@ -390,15 +480,27 @@ private final class SelectionView: NSView {
         }
     }
 
-    private func drawHint() {
-        let text = "Drag to select the region to record   ·   Esc cancels"
+    /// Says how to start over, near the top of the screen — or the bottom if
+    /// the selection is in the way. A selection filling the screen leaves no
+    /// room for the hint, and no outside to drag in either.
+    private func drawNewSelectionHint(avoiding rect: NSRect?) {
+        for y in [bounds.maxY - 64, bounds.minY + 64] {
+            let zone = NSRect(x: bounds.midX - 190, y: y - 20, width: 380, height: 40)
+            if let rect, rect.intersects(zone) { continue }
+            drawHint("⇧-drag outside the selection to draw a new one",
+                     at: NSPoint(x: bounds.midX, y: y), fontSize: 13)
+            return
+        }
+    }
+
+    private func drawHint(_ text: String, at center: NSPoint, fontSize: CGFloat) {
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 15, weight: .medium),
+            .font: NSFont.systemFont(ofSize: fontSize, weight: .medium),
             .foregroundColor: NSColor.white.withAlphaComponent(0.8),
         ]
         let size = text.size(withAttributes: attributes)
-        let origin = NSPoint(x: bounds.midX - size.width / 2,
-                             y: bounds.midY - size.height / 2)
+        let origin = NSPoint(x: center.x - size.width / 2,
+                             y: center.y - size.height / 2)
         let background = NSRect(x: origin.x - 14, y: origin.y - 8,
                                 width: size.width + 28, height: size.height + 16)
         NSColor.black.withAlphaComponent(0.5).setFill()
