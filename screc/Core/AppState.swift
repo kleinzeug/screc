@@ -3,18 +3,6 @@ import AVFoundation
 import Combine
 @preconcurrency import ScreenCaptureKit
 
-struct RecordingStats: Equatable {
-    var duration: TimeInterval = 0
-    var bytesWritten: Int64 = 0
-    var framesPerSecond: Double = 0
-    var framesDropped: Int = 0
-    /// Pinned mode: target window currently closed/minimized — waiting.
-    var isPaused = false
-    /// Ring mode: how much of `ringLength` is filled. Zero length otherwise.
-    var buffered: TimeInterval = 0
-    var ringLength: TimeInterval = 0
-}
-
 /// Single source of truth for the app's lifecycle. Every UI surface (status
 /// item, overlay windows, floating panel, menus) derives from `phase`.
 @MainActor
@@ -107,7 +95,7 @@ final class AppState: ObservableObject {
     var onReturnToIdle: (() -> Void)?
 
     private let store: RecordingStore
-    private var engine: ScreenRecorderEngine?
+    private(set) var engine: ScreenRecorderEngine?
     private var isStarting = false
     /// Setting up capture, once a start got that far. Its value is the reason
     /// if it failed.
@@ -123,11 +111,15 @@ final class AppState: ObservableObject {
     var isUserPaused: Bool { pausedBy != nil }
     private(set) var pausedBy: CommandOrigin?
     private(set) var pinnedWindowGone = false
+    private let windowReturn = WindowReturn()
     /// Configuration the running recording was started with (drives GIF
     /// auto-convert).
     private(set) var activeConfig: RecordingConfig?
     /// Pixel size of the running recording.
     var outputSize: (width: Int, height: Int)? { engine?.outputSize }
+
+    /// What live streaming watches, while a recording runs.
+    var liveSource: ScreenRecorderEngine? { engine }
 
     /// True unless something screc shows now would end up in the recording.
     /// Nil while a capture of whole screens is being set up and that is not
@@ -491,7 +483,7 @@ final class AppState: ObservableObject {
     /// observers if that makes a difference. PTS retiming in the engine turns
     /// the pause into a clean cut.
     /// `by` is who lifted a pause; who paused is in the state itself.
-    private func setPause(by origin: CommandOrigin = .system, resumesEngine: Bool = true,
+    private func setPause(by origin: CommandOrigin = .system,
                           _ change: (AppState) -> Void) {
         guard phase == .recording, let engine, let run else { return }
         let wasPaused = isUserPaused || pinnedWindowGone
@@ -500,7 +492,7 @@ final class AppState: ObservableObject {
         guard isPaused != wasPaused else { return }
         if isPaused {
             engine.pause()
-        } else if resumesEngine {
+        } else if !windowReturn.isPending {
             engine.resume()
         }
         // Instant feedback; the engine's 1 Hz stats tick confirms right after.
@@ -636,6 +628,7 @@ final class AppState: ObservableObject {
         let interactive = origin == .user || (origin == .system && run.origin == .user)
         windowTracker?.stop()
         pinnedTracker?.stop()
+        windowReturn.cancel()
         passepartout?.hide()
         inputOverlay?.stop()
         currentPinned = nil
@@ -982,6 +975,10 @@ final class AppState: ObservableObject {
                 + "\n\nThe footage captured so far has been saved."
             alert.runModal()
         }
+        #if DEBUG
+        let frameLimit = UserDefaults.standard.integer(forKey: "debugFrameLimit")
+        if frameLimit > 0 { engine.syntheticFrameLimit = frameLimit }
+        #endif
         captureAnchor = CaptureAnchorWindow.show()
         try await engine.start()
         if run?.cancelledBy != nil {
@@ -1033,6 +1030,7 @@ final class AppState: ObservableObject {
                     self?.pinnedFrameChanged(frame)
                 },
                 onGone: { [weak self] in
+                    self?.windowReturn.cancel()
                     self?.setPause { $0.pinnedWindowGone = true }
                     self?.passepartout?.update(hole: nil)
                 },
@@ -1070,7 +1068,7 @@ final class AppState: ObservableObject {
             schedulePinnedGeometry(sourceRect)
         } else {
             currentPinnedDisplayID = screen.displayID
-            retargetPinned(sourceRect: sourceRect, resume: false)
+            retargetPinned(wasGone: false)
         }
     }
 
@@ -1092,36 +1090,41 @@ final class AppState: ObservableObject {
 
     private func pinnedWindowReturned(windowID: CGWindowID, frame: NSRect) {
         guard phase == .recording, let selection = currentPinned else { return }
-        // The engine resumes once it has been pointed at the window.
-        setPause(resumesEngine: false) { $0.pinnedWindowGone = false }
         currentPinned?.windowID = windowID
         currentPinned?.frame = frame
-        guard let screen = Self.screenContaining(frame) else { return }
-        currentPinnedDisplayID = screen.displayID
-        let sourceRect = Self.pinnedSourceRect(windowFrame: frame,
-                                               norm: selection.normalizedRect,
-                                               screen: screen)
+        currentPinnedDisplayID = Self.screenContaining(frame)?.displayID ?? currentPinnedDisplayID
         passepartout?.update(hole: Self.pinnedHole(windowFrame: frame,
                                                    norm: selection.normalizedRect))
-        // A user-initiated pause survives the window's return.
-        retargetPinned(sourceRect: sourceRect, resume: !isUserPaused)
+        // The engine resumes once it has been pointed at the window, and a pause by
+        // command survives that.
+        retargetPinned(wasGone: true)
+        setPause { $0.pinnedWindowGone = false }
     }
 
-    private func retargetPinned(sourceRect: CGRect, resume: Bool) {
-        guard let engine, let selection = currentPinned else { return }
-        let windowID = selection.windowID
-        let displayID = currentPinnedDisplayID
-        Task {
+    private func retargetPinned(wasGone: Bool) {
+        guard let engine else { return }
+        windowReturn.start(wasGone: wasGone, find: { [weak self] in
             guard let content = try? await SCShareableContent
                     .excludingDesktopWindows(true, onScreenWindowsOnly: true),
-                  let window = content.windows.first(where: { $0.windowID == windowID }),
-                  let display = content.displays.first(where: { $0.displayID == displayID })
+                  let self, let selection = self.currentPinned,
+                  let screen = Self.screenContaining(selection.frame),
+                  let window = content.windows.first(where: { $0.windowID == selection.windowID }),
+                  let display = content.displays.first(where: { $0.displayID == screen.displayID })
+            else { return nil as PinnedTarget? }
+            return PinnedTarget(window: window, display: display, sourceRect: Self.pinnedSourceRect(
+                windowFrame: selection.frame, norm: selection.normalizedRect, screen: screen))
+        }, apply: { [weak self] target in
+            guard self?.engine === engine, self?.phase == .recording else { return }
+            engine.retarget(window: target.window, display: target.display, sourceRect: target.sourceRect)
+        }, resume: { [weak self] in
+            guard let self, self.engine === engine, phase == .recording, !isUserPaused, !pinnedWindowGone
             else { return }
-            engine.retarget(window: window, display: display, sourceRect: sourceRect)
-            if resume {
-                engine.resume()
-            }
-        }
+            engine.resume()
+        })
+    }
+
+    private struct PinnedTarget {
+        let window: SCWindow, display: SCDisplay, sourceRect: CGRect
     }
 
     private static func pinnedTarget(for selection: PinnedSelection) async throws -> CaptureTarget {

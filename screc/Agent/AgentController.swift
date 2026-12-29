@@ -25,6 +25,9 @@ final class AgentController: ObservableObject {
     let state: AppState
     private let store: RecordingStore
     private(set) var tools: AgentTools?
+    #if DEBUG
+    weak var debugStatusItem: StatusItemController?
+    #endif
     private(set) var listener: AgentHTTPListener?
     private var server: AgentServer?
     /// Switching on and off, one after the other.
@@ -36,6 +39,17 @@ final class AgentController: ObservableObject {
         pairings = Self.loadPairings()
         state.observeEvents { [weak self] in self?.tools?.record($0) }
     }
+
+    // MARK: - What the menu bar shows
+
+    /// Told when `watching` or `openQuestions` has changed.
+    var onAttentionChange: (() -> Void)?
+    var watching: [AgentTool] { tools?.watching.current ?? [] }
+    /// Questions the user can see and answer now.
+    var openQuestions: Int { tools?.cards.questionCount ?? 0 }
+
+    /// From the menu, so the panel may take the keyboard.
+    func focusQuestions() { tools?.cards.focusQuestions() }
 
     /// Follows the setting. Also tries again after a failure.
     func applySetting() { setRunning(isEnabled) }
@@ -109,6 +123,8 @@ final class AgentController: ObservableObject {
             }
             self.tools = tools
             self.server = server
+            tools.watching.onChange = { [weak self] in self?.onAttentionChange?() }
+            tools.cards.onQuestionsChange = { [weak self] in self?.onAttentionChange?() }
             let router = makeRouter(port: port, server: server, tools: tools)
             listener = try await AgentHTTPListener(port: port, onFailure: { [weak self] error in
                 Task { @MainActor in await self?.failed(error, port: port) }
@@ -125,11 +141,11 @@ final class AgentController: ObservableObject {
                             tools: AgentTools) -> AgentRouter {
         #if DEBUG
         AgentRouter(port: port, pairings: pairings, mcp: server.handle,
-                    files: tools.downloads.handle,
+                    files: tools.downloads.handle, live: tools.live,
                     debug: { [weak self] in await self?.debug($0, from: $1) })
         #else
         AgentRouter(port: port, pairings: pairings, mcp: server.handle,
-                    files: tools.downloads.handle)
+                    files: tools.downloads.handle, live: tools.live)
         #endif
     }
 
@@ -145,6 +161,7 @@ final class AgentController: ObservableObject {
     private func stop() async {
         tools?.close()
         tools = nil
+        onAttentionChange?()
         await listener?.stop()
         listener = nil
         await server?.stop()

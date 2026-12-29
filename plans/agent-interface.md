@@ -460,7 +460,7 @@ is done", repeated `get_frame` with `after_frame` is simpler, and the skill says
 after each `get_frame`. It fills the `.agent` zone that live streaming's `StatusZones` reserves,
 left of the main zone. As live streaming uses an eye for human viewers, agents get `sparkles`
 **(assumed)**. Tooltip, accessibility label and a menu row name the tool; clicking the zone
-opens a small menu with that name and *Disconnect*. A click there never stops the recording.
+opens a small popover with that name and *Disconnect*. A click there never stops the recording.
 
 ## File access
 
@@ -1168,7 +1168,7 @@ connects to the test build. The section was rendered in five states and looked a
 whole window, *Revert* and *Apply* are still disabled after connecting; `SettingsDraft` contains
 nothing of this section.
 
-- The disclosure leaves out "see the recorded area live" and "watching". Milestone 8 has to add both.
+- The disclosure leaves out "see the recorded area live" and "watching". Milestone 7 has added both.
 - The skill (`screc/Resources/agent-skill.md`) names only tools that exist. Milestones 7 and 8 add
   their section "Seeing the screen"; a test fails if the skill or the server instructions name a tool
   that is not in the catalog.
@@ -1182,3 +1182,80 @@ nothing of this section.
 - This commit also contains a correction to milestone 10: the panel gives the keyboard back when the
   card being typed into goes away by itself.
 - Not tried: that pairings survive a relaunch, because test pairings are never saved.
+
+### 7. Single frames, and the status item
+Done after 9–11, once live streaming's L0–L4 were merged. `CaptureTap.swift` and the engine are
+unchanged, so L3's results hold; `AppState` only lets others read its engine. T passes.
+
+| Check | Result |
+|---|---|
+| Frozen source | first `get_frame` returns the picture (number 29 of 0–29), `after_frame` then none |
+| Size | 1280×720 as stated, under 700 KB; unit test: 2560×1440 of pure noise also stays under |
+| Moving source | later frame, later number |
+| Paused | `paused`; after resuming no number from inside the pause |
+| Main actor blocked | `busy` and no picture |
+| 60 s, alone and with both tools calling without a break (8,896 pictures) | 1801 frames each, 1800 of 1800 numbers, in order, times unique and rising |
+| Item with nothing to show | pixel-identical to before in 10 states, light and dark |
+| Item with zones | numbers and stop icon stay pixel-identical in place |
+| Clicks on the main zone: none, ⌥, ⌥⇧, right, top edge | exactly one action each: recording, paused, while "saved" shows, with nobody watching, an agent watching, its popover open, a question open |
+| Clicks on the agents' zone, any button or modifier, up to its last half point | never stop |
+
+- **The status item part of milestone 8 is in this commit**, so that no commit has a live tool without
+  the indicator. `StatusZones` has the states for link, viewers and waiting badge; nothing sets them yet,
+  and `StatusItemController.perform` ignores clicks on `.viewers` and `.link` until streaming handles them.
+- **A popover instead of the "small menu".** With an `NSMenu` open, a click on the main zone only closed
+  the menu and the recording went on (tested). The popover is not modal, so the click also stops.
+- A click counts where the mouse went *down*. If the agents' zone vanishes before the button is released,
+  nothing happens. Anything that is not clearly a click on another zone counts as the main zone.
+- Only the horizontal position decides: the item's window is 33 pt high, its button 22.
+- The popover keeps a tool that has just stopped watching ("was watching"), so that *Disconnect* does not
+  vanish under the pointer.
+- An open question shows `questionmark.bubble` in the same zone while recording; watching goes first.
+  *Agent Questions (n)* is in that popover, and in the normal menu when idle. It gives the card the
+  keyboard; its buttons are then ⌘1 to ⌘3.
+- Pictures are numbered across recordings, because the engine starts again at 1 each time and an old
+  `after_frame` could pass for "unchanged".
+- An answer with a picture has no `structuredContent`: a client that prefers it would not show the picture.
+- `-debugFrameLimit n` (Debug builds) stops the synthetic picture after n frames.
+- Clicks were posted to the app's own event queue. **Not verified: a real mouse**, tooltips on hovering,
+  VoiceOver, and that *Agent Questions* hands the card the keyboard; no window can take it while the
+  screen is locked.
+- `FootagePipelineTests.testATruncatedChunkIsReadableUpToTheTear` failed once and then passed 65 of 65
+  times. None of the footage code it exercises was changed here. Cause not found. *(Since found: a flaw of the test, see `live-streaming.md`, “Two bugs before L7”.)*
+
+### 8. Live stream
+T passes. The status item part was committed with milestone 7. The smoke group `stream` (41 checks) uses the
+installed ffmpeg:
+
+| Check | Result |
+|---|---|
+| 30 fps, ffmpeg's newest picture against a look taken after it | 1–3 pictures behind |
+| The same after the reader was stopped for 5 s | 1–3 |
+| Frozen source | picture within 1 s, then repeated once per second |
+| Paused | an open stream repeats the last picture, nothing from inside the pause arrives; a new one is refused: `paused`, 409 |
+| Recording stopped | ffmpeg ends with 0 and prints nothing; the example command has written its pictures |
+| Encoders | 0 before opening; 0 after hanging up, killing ffmpeg, leaving before the first picture, stopping, disconnecting and switching off |
+| Third stream of a tool | `too_many_streams`, and 429 for an address opened a third time; the other tool has its own two |
+| Disconnecting | ends the stream within 1 s, also when its address had already run out |
+| 60 s, alone and with a 30 fps reader, a reader that never reads, and both tools calling `get_frame` | 1801 frames each, 1800 of 1800 numbers, in order, times unique and rising (11,325 single pictures taken) |
+
+- The stream asks the engine for `currentFrame()` at its own pace instead of keeping pictures from the tap.
+  Its tap only notices the end of the recording.
+- **One capture buffer at most.** ScreenCaptureKit has five, and a recording loses pictures if others keep them.
+  Milestone 7 as committed kept one per call while compressing. This commit corrects that: `AgentCamera`, one
+  actor for all streams and `get_frame` calls, copies a picture without suspending, and JPEGs are made from the
+  copy. Smoke: one buffer at most with four streams and four parallel callers; a unit test shows that none is
+  kept. The synthetic source has unlimited buffers, so it could not have shown the mistake.
+- **"The recording is unchanged" is measured with the synthetic source only.** A real screen, and so the
+  pressure on its buffers, is not tested. L3's harness was not run again after the merge; the files it covers
+  are unchanged.
+- **Chunked transfer encoding.** Merely closing the connection, as the plan describes, gives exit code 0 too,
+  but ffmpeg prints "Stream ends prematurely" and "Input/output error" every time a recording ends.
+- An address is good for one recording.
+- Quality is 0.7, and there is no limit in bytes as for single pictures.
+- Five seconds after the end of a recording, a reader that has stopped reading is hung up on.
+- **Corrected in `AgentTickets`:** `isRevoked` forgot tickets that had run out, so disconnecting a tool would not
+  have ended a stream, or a download, older than 30 minutes.
+- After a disconnect or the end of the recording the symbol goes at once; otherwise it stays for 10 s.
+- ffmpeg holds one picture back until the next one arrives, which on a still screen is the repetition.
+- Not tested: streams of an hour or more, and a real screen as the source.

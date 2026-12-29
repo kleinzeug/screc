@@ -9,6 +9,7 @@ else, starts the app itself with synthetic pictures, and ends it by process ID.
 Standard library only.
 """
 import argparse
+import base64
 import concurrent.futures
 import hashlib
 import http.client
@@ -69,6 +70,11 @@ class App:
     def launch(self, *extra, enabled=True, waits=True):
         assert not self.pids(), "already running"
         hashes = ",".join(hashlib.sha256(TOKENS[tool].encode()).hexdigest() for tool in TOOLS)
+        # No test may reach the internet, whatever is left of an earlier one.
+        for name, value in {"-liveStreamingEnabled": "NO", "-liveRelays": "ws://127.0.0.1:9",
+                            "-liveBind": "127.0.0.1"}.items():
+            if name not in extra:
+                extra += (name, value)
         subprocess.run(["open", "-n", "-g", self.path, "--args",
                         "-hasCompletedOnboarding", "YES", "-debugMode", "YES",
                         # Finishing a recording would ask to send notifications.
@@ -356,9 +362,11 @@ def test_protocol(app):
     names = [tool["name"] for tool in new]
     check("both eras list the same tools", [t["name"] for t in old] == names and names, names)
     order = ["get_status", "list_targets", "start_recording", "control_recording",
-             "change_settings", "list_recordings", "wait_for_event", "show_card"]
+             "change_settings", "list_recordings", "wait_for_event", "get_frame",
+             "open_live_stream", "show_card"]
     check("in the documented order", names == [n for n in order if n in names], names)
-    read_only = {"get_status", "list_targets", "list_recordings", "wait_for_event"}
+    read_only = {"get_status", "list_targets", "list_recordings", "wait_for_event", "get_frame",
+                 "open_live_stream"}
     check("annotations", all(
         tool["annotations"].get("openWorldHint") is False
         and bool(tool["annotations"].get("readOnlyHint")) == (tool["name"] in read_only)
@@ -1104,10 +1112,764 @@ def test_targets(app):
 
 
 POOL = concurrent.futures.ThreadPoolExecutor(8)
+
+
+def jpeg_size(data):
+    """(width, height) from the frame header."""
+    at = 2
+    while data[at] == 0xFF:
+        kind, length = data[at + 1], int.from_bytes(data[at + 2:at + 4], "big")
+        if 0xC0 <= kind <= 0xC3:
+            return int.from_bytes(data[at + 7:at + 9], "big"), int.from_bytes(data[at + 5:at + 7], "big")
+        at += 2 + length
+    raise ValueError("no frame header")
+
+
+def drawn_numbers(data):
+    """The numbers in synthetic pictures, any number of JPEGs in a row."""
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-f", "mjpeg", "-i", "-", "-vf",
+                          "crop=iw:ih/8:0:ih/16,scale=20:1:flags=area", "-f", "rawvideo",
+                          "-pix_fmt", "gray", "-"], input=data, capture_output=True).stdout
+    return [int("".join("1" if value > 127 else "0" for value in raw[at:at + 20]), 2)
+            for at in range(0, len(raw), 20)]
+
+
+def look(client, **arguments):
+    """(details, JPEG or None) of get_frame."""
+    result = client.rpc("tools/call", {"name": "get_frame", "arguments": arguments})["result"]
+    details = json.loads(result["content"][-1]["text"])
+    assert not result.get("isError"), details
+    pictures = [part for part in result["content"] if part["type"] == "image"]
+    if not pictures:
+        return details, None
+    assert "structuredContent" not in result, "a client could overlook the picture"
+    assert pictures[0]["mimeType"] == "image/jpeg"
+    return details, base64.b64decode(pictures[0]["data"])
+
+
+def item():
+    """The status item."""
+    return json.loads(debug("item"))
+
+
+def agent_zone():
+    return next((zone for zone in item()["zones"] if zone["name"] == "agent"), None)
+
+
+def unwatched():
+    return "watching" not in item()["label"]
+
+
+def state(client):
+    return client.ok("get_status")["status"]["state"]
+
+
+def record(client):
+    """Started by the user."""
+    debug("user-record")
+    until(lambda: state(client) == "recording", "the recording")
+
+
+def stop(client):
+    debug("user-stop")
+    until(lambda: state(client) == "idle", "the end")
+
+
+def test_frames(app):
+    # The picture stands still after one second.
+    app.launch("-debugFrameLimit", "30")
+    claude, codex = Client(), Client("codex", LEGACY)
+    claude.ok("change_settings", {"preset": "small mp4", "ring_buffer_s": 0})
+    check("not recording", claude.error("get_frame")["code"] == "not_recording")
+    check("nobody is shown for that", agent_zone() is None)
+    check("max_edge out of range", claude.error("get_frame", {"max_edge": 3000})["code"] == "invalid_arguments")
+    record(claude)
+    time.sleep(2)
+    first, picture = look(claude)
+    check("a frozen screen: a picture at once", first["changed"] and picture is not None
+          and drawn_numbers(picture) == [29], first)
+    check("of the size it says", jpeg_size(picture) == (first["width"], first["height"]) == (1280, 720), first)
+    check("under 700 KB", len(picture) < 700_000, len(picture))
+    same, picture = look(claude, after_frame=first["frame"])
+    check("after_frame: no picture without a change", picture is None and same["changed"] is False
+          and same["frame"] == first["frame"], same)
+    small, picture = look(codex, max_edge=320)
+    check("max_edge", jpeg_size(picture) == (320, 180) == (small["width"], small["height"]), small)
+    check("both tools get the same number", small["frame"] == first["frame"], small)
+    stop(claude)
+    record(claude)
+    time.sleep(2)
+    second, picture = look(claude, after_frame=first["frame"])
+    check("a number from an earlier recording is never 'unchanged'", second["changed"]
+          and picture is not None and second["frame"] > first["frame"], second)
+    app.quit()
+
+    app.launch()
+    record(claude)
+    early, picture = look(claude)
+    check("right after the start", picture is not None, early)
+    time.sleep(0.5)
+    later, second = look(claude, after_frame=early["frame"])
+    check("a moving screen: a newer picture", later["changed"] and later["frame"] > early["frame"]
+          and drawn_numbers(second)[0] > drawn_numbers(picture)[0], (early, later))
+    debug("user-pause")
+    error = claude.error("get_frame")
+    check("paused", error["code"] == "paused" and error["status"]["state"] == "paused", error)
+    time.sleep(3)
+    before = drawn_numbers(second)[0]
+    check("still paused", claude.error("get_frame")["code"] == "paused")
+    debug("user-pause")
+    resumed, picture = look(claude)
+    # The source went on counting: 3 s are 90 pictures.
+    number = drawn_numbers(picture)[0]
+    check("after a pause, nothing from inside it", number <= before + 15 or number >= before + 85,
+          (before, number))
+    debug("block?s=8")
+    time.sleep(0.5)
+    started = time.monotonic()
+    error = claude.error("get_frame")
+    check("while screc cannot show it: busy, no picture", error["code"] == "busy"
+          and time.monotonic() - started < 7, error)
+
+
+def test_item(app):
+    app.launch()
+    claude, codex = Client(), Client("codex", LEGACY)
+    claude.ok("change_settings", {"preset": "small mp4", "ring_buffer_s": 0})
+    record(claude)
+    plain = item()
+    check("nobody watches: one button", plain["zones"] == [] and plain["children"] == [], plain)
+
+    def click(x, wait=0.4, **options):
+        debug("click-item?" + urllib.parse.urlencode({"x": x, **options}))
+        time.sleep(wait)
+
+    def on_agent(**options):
+        zone = agent_zone()
+        click((zone["from"] + zone["to"]) / 2, **options)
+
+    def on_main(**options):
+        click(item()["width"] - 8, **options)
+
+    look(claude)
+    shown = item()
+    zone = agent_zone()
+    check("a look shows who", "Claude Code is watching" in shown["label"]
+          and "Claude Code is watching" in zone["tool_tip"], shown)
+    check("the item grows by the zone and nothing else",
+          shown["width"] - plain["width"] == zone["to"] - zone["from"], (plain, shown))
+    check("tooltip elsewhere as always", shown["main_tool_tip"] == plain["main_tool_tip"], shown)
+    children = shown["children"]
+    check("two parts for assistive tools", [c["label"] for c in children]
+          == ["Claude Code is watching", "Stop recording"]
+          and all(c["role"] == "AXButton" for c in children)
+          and children[0]["to"] == children[1]["from"] and children[1]["to"] == shown["width"], children)
+    look(codex)
+    check("both are named", "Claude Code and Codex are watching" in item()["label"], item())
+
+    # A click on the agents' zone opens their popover and does nothing else.
+    for name, options in {"click": {}, "right click": {"right": 1}, "⌥": {"alt": 1},
+                          "⌥⇧": {"alt": 1, "shift": 1}, "top edge": {"y": 0.5},
+                          "bottom edge": {"y": 32}}.items():
+        look(claude)
+        on_agent(**options)
+        check(f"agents' zone, {name}: opens", item()["popover"] != [] and state(claude) == "recording")
+        on_agent(**options)
+        check(f"agents' zone, {name} again: closes", item()["popover"] == [] and state(claude) == "recording")
+    zone = agent_zone()
+    click(zone["to"] - 0.5)
+    check("its last point", item()["popover"] != [] and state(claude) == "recording")
+    click(zone["to"] - 0.5)
+
+    # The main zone, in every state, with one click each.
+    situations = {
+        "nobody watching": lambda: until(unwatched, "nobody watching"),
+        "agent watching": lambda: look(claude),
+        "popover open": lambda: (look(claude), on_agent(), item()["popover"] or 1 / 0),
+        "question": lambda: (until(unwatched, "nobody watching"),
+                             claude.ok("show_card", {"state": "question", "title": "?", "buttons": ["OK"]})
+                             if agent_zone() is None else None),
+    }
+    for name, prepare in situations.items():
+        prepare()
+        on_main(alt=1)
+        check(f"{name}: ⌥ pauses, once", state(claude) == "paused")
+        on_main(alt=1)
+        check(f"{name}: ⌥ resumes, once", state(claude) == "recording")
+        if name == "popover open":
+            prepare()
+        time.sleep(0.5)
+        cursor = claude.cursor()
+        on_main(alt=1, shift=1)
+        clip, cursor = wait_for(claude, cursor, "clip.saved")
+        time.sleep(0.5)
+        more = claude.ok("wait_for_event", {"cursor": cursor, "timeout_s": 0})["events"]
+        check(f"{name}: ⌥⇧ saves, once", more == [] and state(claude) == "recording", more)
+        # "Saved" is being shown now.
+        on_main()
+        check(f"{name}: a click stops, also while 'saved' is shown", state(claude) in ("finishing", "idle"))
+        until(lambda: state(claude) == "idle", "the end")
+        check(f"{name}: nothing is left of it", item()["zones"] == [] and item()["popover"] == [], item())
+        record(claude)
+        prepare()
+        on_main(alt=1)
+        if name == "popover open":
+            on_agent() if agent_zone() else None
+        on_main()
+        check(f"{name}: a click stops while paused", state(claude) in ("finishing", "idle"))
+        until(lambda: state(claude) == "idle", "the end")
+        record(claude)
+        prepare()
+        on_main(right=1, y=0.5)
+        check(f"{name}: a right click at the top edge stops", state(claude) in ("finishing", "idle"))
+        until(lambda: state(claude) == "idle", "the end")
+        record(claude)
+
+    # The question that is open now.
+    check("an open question has the zone", "1 agent question" in item()["label"], item())
+    look(claude)
+    zone = agent_zone()
+    click((zone["from"] + zone["to"]) / 2)
+    check("its popover lists both", item()["popover"] == ["Claude Code is watching", "Agent Questions (1)"], item())
+    debug("choose?answer")
+    panel = json.loads(debug("panel"))
+    check("which closes it", item()["popover"] == [] and state(claude) == "recording", panel)
+    front = frontmost()
+    if not front or "loginwindow" in front:
+        print("  --   NOT VERIFIED, the screen is locked: the card gets the keyboard")
+    else:
+        check("the card gets the keyboard", panel["is_key"] is True, panel)
+    check("without activating screc", panel["app_is_active"] is False, panel)
+    debug(f"answer-card?card_id={panel['cards'][0]}&button=OK")
+    check("the keyboard is given back", json.loads(debug("panel"))["is_key"] is False)
+
+    # The zone goes away between pressing and releasing.
+    until(lambda: agent_zone() is None, "nobody watching")
+    look(claude)
+    on_agent(only="down", wait=0)
+    time.sleep(11.5)
+    debug("click-item?x=20&only=up")
+    time.sleep(0.5)
+    check("released after the zone has gone: nothing happens", state(claude) == "recording"
+          and agent_zone() is None, item())
+
+    # Every zone there can be, as assistive tools see it.
+    everything = json.loads(debug("render-item?describe=1&state=recording&viewers=12&waiting=3&link=ready&agent=watching"))
+    children = everything["children"]
+    check("all zones have a label and are buttons", [c["label"] for c in children] == [
+        "12 watching live, 3 waiting to be let in", "Copy live link", "Claude Code is watching",
+        "Stop recording"] and all(c["role"] == "AXButton" for c in children), children)
+    check("their frames meet and cover the item", children[0]["from"] == 0
+          and children[-1]["to"] == everything["width"]
+          and all(a["to"] == b["from"] for a, b in zip(children, children[1:])), children)
+    waiting = json.loads(debug("render-item?describe=1&state=recording&waiting=1"))["children"]
+    check("waiting only", waiting[0]["label"] == "1 waiting to be let in", waiting)
+
+    # Assistive tools.
+    look(claude)
+    debug("press-item?index=0")
+    time.sleep(0.4)
+    check("pressing the agents' part opens the popover", item()["popover"] != [] and state(claude) == "recording")
+    debug("press-item?index=1")
+    time.sleep(0.4)
+    check("pressing the other part stops", state(claude) in ("finishing", "idle"))
+    until(lambda: state(claude) == "idle", "the end")
+
+    # Idle: the row in the menu.
+    check("no row without questions", not any("Agent Questions" in t for t in item()["menu"]))
+    claude.ok("show_card", {"state": "question", "title": "?", "buttons": ["OK"]})
+    codex.ok("show_card", {"state": "question", "title": "?", "text_field": {}})
+    shown = item()
+    check("a row with their number, and no zone while idle", "Agent Questions (2)" in shown["menu"]
+          and shown["zones"] == [], shown)
+
+    # Disconnect, last because it takes the tool's token away.
+    record(claude)
+    look(codex)
+    on_agent()
+    debug("choose?disconnect=codex")
+    check("Disconnect", http_request("POST", "/mcp", {"Authorization": f"Bearer {TOKENS['codex']}"},
+                                     b"{}")[0] == 401 and state(claude) == "recording"
+          and "Codex" not in item()["label"], item())
+
+
+def live(**options):
+    return debug("live?" + urllib.parse.urlencode(options)).decode().strip()
+
+
+def test_live(app):
+    """Live streaming's part of the status item, with visitors that do not exist."""
+    app.launch()
+    claude = Client()
+    claude.ok("change_settings", {"preset": "small mp4", "ring_buffer_s": 0})
+    live(clear=1)
+    assert live(clipboard=1) == "", "not a clipboard of its own"
+    before = item()
+    check("off: no row in the menu", "Copy Live Link" not in before["menu"], before["menu"])
+    record(claude)
+    plain = item()
+    check("off: nothing to see while recording", plain["zones"] == [] and plain["children"] == [], plain)
+    stop(claude)
+
+    live(on=1)
+    menu = item()["menu"]
+    row = menu.index("Copy Live Link")
+    check("on: the row is between Start Recording and the recordings",
+          menu.index("Start Recording") < row < menu.index("Recent Recordings")
+          and [t for t in menu if t != "Copy Live Link"][:row] == before["menu"][:row], menu)
+    live(copy="permanent")
+    permanent = live(clipboard=1)
+    check("it copies the permanent link", permanent == live(permanent=1) and "#" in permanent)
+
+    def zone(name):
+        return next((zone for zone in item()["zones"] if zone["name"] == name), None)
+
+    def names():
+        return [zone["name"] for zone in item()["zones"]]
+
+    def click(x, wait=0.4, **options):
+        debug("click-item?" + urllib.parse.urlencode({"x": x, **options}))
+        time.sleep(wait)
+
+    def on(name, **options):
+        place = zone(name)
+        click((place["from"] + place["to"]) / 2, **options)
+
+    def on_main(**options):
+        click(item()["width"] - 8, **options)
+
+    def popover():
+        return item().get("viewers_popover")
+
+    # What Settings does, without a recording.
+    live(remember=3)
+    names_before = live(remembered=1).split("|")
+    live(forget=1)
+    check("Remove takes one of the people let in away", len(names_before) == 3
+          and live(remembered=1).split("|") == names_before[1:], names_before)
+    live(reset=1)
+    old, permanent = permanent, live(permanent=1)
+    check("Reset makes another link and forgets everybody", permanent != old and "#" in permanent
+          and live(remembered=1) == "", live(remembered=1))
+
+    # The real session. Its relay does not answer.
+    record(claude)
+    time.sleep(1)
+    shown = item()
+    check("recording, nobody there: the link and nothing else", names() == ["link"]
+          and shown["children"][0]["label"] == "Copy live link", shown)
+    check("the item grows by the zone", shown["width"] - plain["width"] == 22, shown)
+    live(clear=1)
+    on("link", wait=0.2)
+    link = live(clipboard=1)
+    check("a click copies the link of this recording", "#" in link and link != permanent
+          and state(claude) == "recording")
+    check("and shows it", item()["children"][0]["label"] == "Live link copied"
+          and item()["width"] == shown["width"], item())
+    time.sleep(1.6)
+    check("for a moment", item()["children"][0]["label"].startswith("Copy live link"), item())
+    time.sleep(4)
+    shown = item()
+    check("no relay for 5 s: says why", "no relay can be reached" in shown["children"][0]["label"]
+          and "no relay can be reached" in shown["zones"][0]["tool_tip"], shown)
+    for name, options in {"click": {}, "⌥": {"alt": 1}, "⌥⇧": {"alt": 1, "shift": 1},
+                          "top edge": {"y": 0.5}, "bottom edge": {"y": 32}}.items():
+        live(clear=1)
+        on("link", **options)
+        check(f"link, {name}: copies the same link and nothing else",
+              live(clipboard=1) == link and state(claude) == "recording" and popover() is None)
+    on("link", right=1)
+    check("link, right click: opens the popover", popover() == [] and state(claude) == "recording")
+    on("link", right=1)
+    check("and closes it", popover() is None and state(claude) == "recording")
+    live(clear=1)
+    debug("press-item?index=0")
+    time.sleep(0.3)
+    check("pressing the link copies it", live(clipboard=1) == link)
+    debug("press-item?index=0&menu=1")
+    time.sleep(0.3)
+    check("its menu action opens the popover", popover() == [])
+    live(clear=1, copy="permanent")
+    check("where the permanent link is, too", live(clipboard=1) == permanent and popover() is None)
+
+    # Visitors.
+    live(pretend=1, waiting=1)
+    check("somebody waits, nobody watches", names() == ["viewers", "link"]
+          and item()["children"][0]["label"] == "1 waiting to be let in", item())
+    live(pretend=1, waiting="0,1", viewers="2,3,4")
+    shown = item()
+    check("both", shown["children"][0]["label"] == "3 watching live, 2 waiting to be let in", shown)
+    for name, options in {"click": {}, "right click": {"right": 1}, "⌥⇧": {"alt": 1, "shift": 1},
+                          "top edge": {"y": 0.5}}.items():
+        on("viewers", **options)
+        check(f"viewers, {name}: opens", popover() == ["waiting"] * 2 + ["connected"] * 3
+              and state(claude) == "recording", popover())
+        on("viewers", **options)
+        check(f"viewers, {name} again: closes", popover() is None and state(claude) == "recording")
+    on("viewers")
+    live(allow=0)
+    check("Allow", popover()[0] == "connecting", popover())
+    live(deny=1)
+    check("Deny", popover()[1] == "denied", popover())
+    live(kick=2)
+    check("Kick", popover()[2] == "kicked", popover())
+    time.sleep(1)
+    live(pretend=1, waiting="5,6", viewers="0,3")
+    check("nobody else moves", popover() == ["connected", "denied", "kicked", "connected", "left",
+                                             "waiting", "waiting"], popover())
+    live(allow=5)
+    check("a newcomer's button does not count at once", popover()[5] == "waiting", popover())
+    time.sleep(0.8)
+    live(allow=5)
+    check("but then", popover()[5] == "connecting", popover())
+    look(claude)
+    check("an agent as well: three zones", names() == ["viewers", "link", "agent"], item())
+    on("agent")
+    check("one popover at a time", popover() is None and item()["popover"] != [], item())
+    on("viewers")
+    check("and back", popover() is not None and item()["popover"] == [], item())
+    live(clear=1)
+    on("link")
+    check("the link copies while a popover is open", live(clipboard=1) == link and popover() is None
+          and state(claude) == "recording")
+
+    # Stop has to work in every state, with one click.
+    crowd = {"pretend": 1, "waiting": 3, "viewers": 12}
+
+    def watch():
+        # There is no picture to look at while paused; the zone stays for a while.
+        if state(claude) == "recording":
+            look(claude)
+
+    situations = {
+        "nobody there": lambda: live(pretend=1),
+        "somebody waits": lambda: live(pretend=1, waiting=1),
+        "a crowd": lambda: live(**crowd),
+        "popover open": lambda: (live(**crowd), on("viewers"), popover() or 1 / 0),
+        "popover open, zone gone": lambda: (live(**crowd), on("viewers"), live(pretend=1)),
+        "link just copied": lambda: (live(**crowd), on("link", wait=0.1)),
+        "no relay": lambda: (live(pretend=1, relays=0), time.sleep(5.3)),
+        "sharing stopped": lambda: live(pretend=1, relays=0, stopped=1),
+        "an agent watches": lambda: (live(**crowd), watch()),
+        "all at once": lambda: (live(**crowd), watch(), on("link", wait=0.1), on("viewers", wait=0.2)),
+    }
+    for name, prepare in situations.items():
+        prepare()
+        on_main(alt=1)
+        check(f"{name}: ⌥ pauses, once", state(claude) == "paused")
+        prepare()
+        on_main(alt=1)
+        check(f"{name}: ⌥ resumes, once", state(claude) == "recording")
+        time.sleep(0.5)
+        prepare()
+        cursor = claude.cursor()
+        on_main(alt=1, shift=1)
+        clip, cursor = wait_for(claude, cursor, "clip.saved")
+        check(f"{name}: ⌥⇧ saves and continues", state(claude) == "recording")
+        prepare()
+        on_main()
+        check(f"{name}: a click stops", state(claude) in ("finishing", "idle"))
+        until(lambda: state(claude) == "idle", "the end")
+        check(f"{name}: nothing is left of it", item()["zones"] == [] and popover() is None, item())
+        record(claude)
+        prepare()
+        on_main(right=1, y=0.5)
+        check(f"{name}: a right click at the top edge stops", state(claude) in ("finishing", "idle"))
+        until(lambda: state(claude) == "idle", "the end")
+        record(claude)
+
+    live(**crowd)
+    on("viewers", only="down", wait=0.2)
+    live(pretend=1)
+    click(20, only="up")
+    check("released after the zone has gone: nothing happens", state(claude) == "recording"
+          and popover() is None, item())
+
+    # Stop Sharing and the switch, with the real session.
+    live(real=1)
+    time.sleep(0.3)
+    on("link")
+    old = live(clipboard=1)
+    on("link", right=1)
+    live(**{"stop-sharing": 1})
+    time.sleep(6)
+    shown = item()
+    check("Stop Sharing closes the links, and no relay is missed", shown["open_links"] == []
+          and shown["children"][0]["label"] == "Copy live link" and state(claude) == "recording"
+          and popover() is None, shown)
+    on("link")
+    new = live(clipboard=1)
+    check("the link button then makes a new one", new not in (old, "") and "#" in new
+          and item()["open_links"] == ["recording"], item())
+    on("link", right=1)
+    live(off=1)
+    time.sleep(0.3)
+    shown = item()
+    check("switched off while recording: as if it had never been on", shown["zones"] == []
+          and shown["children"] == [] and shown["width"] == plain["width"] and popover() is None
+          and state(claude) == "recording", shown)
+    stop(claude)
+    check("nor in the menu", "Copy Live Link" not in item()["menu"])
+
+
+class Reader:
+    """An open stream, read by hand."""
+
+    def __init__(self, url, method="GET"):
+        self.file = None
+        self.connection = http.client.HTTPConnection("127.0.0.1", PORT, timeout=10)
+        self.connection.request(method, urllib.parse.urlsplit(url).path)
+
+    def status(self):
+        self.file = self.connection.getresponse()
+        return self.file.status
+
+    def read_headers(self):
+        headers = {}
+        while (line := self.file.readline().strip()):
+            name, _, value = line.decode().partition(":")
+            headers[name.lower()] = value.strip()
+        return headers
+
+    def picture(self):
+        """The next JPEG, or None if the stream ended between two pictures."""
+        line = self.file.readline()
+        if not line:
+            return None
+        assert line == b"--screc\r\n", line
+        length = int(self.read_headers()["content-length"])
+        data = self.file.read(length)
+        assert len(data) == length and self.file.read(2) == b"\r\n", "an incomplete picture"
+        return data
+
+    def close(self):
+        if self.file:
+            self.file.close()
+        self.connection.close()
+
+
+class Decoder:
+    """ffmpeg, decoding a stream to the numbers in its pictures as they arrive."""
+
+    def __init__(self, url):
+        self.numbers = []
+        self.process = subprocess.Popen(
+            ["ffmpeg", "-v", "error", "-fflags", "nobuffer", "-flags", "low_delay", "-probesize", "32",
+             "-analyzeduration", "0", "-f", "mpjpeg", "-use_wallclock_as_timestamps", "1", "-i", url,
+             "-vf", "crop=iw:ih/8:0:ih/16,scale=20:1:flags=area", "-fps_mode", "passthrough",
+             "-f", "rawvideo", "-pix_fmt", "gray", "-flush_packets", "1", "-"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.done = POOL.submit(self.read)
+
+    def read(self):
+        while len(row := self.process.stdout.read(20)) == 20:
+            self.numbers.append(int("".join("1" if value > 127 else "0" for value in row), 2))
+
+    def end(self, timeout=10):
+        """(exit code, errors)"""
+        code = self.process.wait(timeout)
+        self.done.result(timeout)
+        # It rounds times for its output and then complains about the result.
+        return code, "\n".join(line for line in self.process.stderr.read().decode().splitlines()
+                               if "non monoton" not in line and "Last message" not in line)
+
+
+def encoders(count):
+    try:
+        until(lambda: counters()["encoders"] == count, "", timeout=3)
+        return True
+    except TimeoutError:
+        return False
+
+
+def test_stream(app):
+    # The picture stands still after one second.
+    app.launch("-debugFrameLimit", "30")
+    claude, codex = Client(), Client("codex", LEGACY)
+    claude.ok("change_settings", {"preset": "small mp4", "ring_buffer_s": 0})
+    check("not recording", claude.error("open_live_stream")["code"] == "not_recording")
+    check("31 per second are refused", claude.error("open_live_stream", {"fps": 31})["code"] == "invalid_arguments")
+    record(claude)
+    time.sleep(2)
+    offer = claude.ok("open_live_stream", {"max_edge": 640})
+    url = offer["url"]
+    check("an address, an example and a time", offer["format"] == "mjpeg" and url in offer["example"]
+          and set(offer) == {"url", "format", "expires_at", "example"}, offer)
+    check("no encoder and nothing to see before it is opened", counters()["encoders"] == 0 and agent_zone() is None)
+
+    started = time.monotonic()
+    first = Reader(url)
+    status = first.status()
+    picture = first.picture()
+    check("frozen screen: a picture within a second", status == 200 and time.monotonic() - started < 1
+          and drawn_numbers(picture) == [29], (status, time.monotonic() - started))
+    check("scaled to max_edge", jpeg_size(picture) == (640, 360), jpeg_size(picture))
+    check("one encoder, and the tool is shown", encoders(1) and "Claude Code is watching" in item()["label"])
+    started = time.monotonic()
+    again = [first.picture() for _ in range(3)]
+    check("the picture is repeated once per second", again == [picture] * 3
+          and 2.5 < time.monotonic() - started < 3.8, time.monotonic() - started)
+    second = Reader(url)
+    check("the same address opens a second one", second.status() == 200 and second.picture() is not None)
+    third = Reader(url)
+    check("a third: 429", third.status() == 429)
+    third.close()
+    check("and too_many_streams", claude.error("open_live_stream")["code"] == "too_many_streams")
+    theirs = Reader(codex.ok("open_live_stream")["url"])
+    check("the other tool has its own two", theirs.status() == 200 and encoders(3)
+          and "Claude Code and Codex are watching" in item()["label"])
+    time.sleep(11)
+    check("shown for as long as they are open", "Claude Code and Codex are watching" in item()["label"])
+    for reader in (first, second, theirs):
+        reader.close()
+    check("no encoder is left", encoders(0))
+    check("the symbol stays for a moment", "are watching" in item()["label"])
+    until(lambda: agent_zone() is None, "the symbol to go", 12)
+    check("and goes", True)
+
+    # Clients that do not say goodbye.
+    decoder = Decoder(url)
+    until(lambda: decoder.numbers, "a picture")
+    decoder.process.kill()
+    decoder.end()
+    check("ffmpeg killed: no encoder is left", encoders(0))
+    for _ in range(5):
+        Reader(url).close()
+    check("gone before the first picture: none either", encoders(0) and counters()["connections"] <= 1, counters())
+    for method, path, expected in (("HEAD", url, 405), ("GET", url + "x", 404), ("POST", url, 405)):
+        reader = Reader(path, method)
+        check(f"{method}: {expected}", reader.status() == expected)
+        reader.close()
+
+    # The address runs out, what is open stays; until the tool is disconnected.
+    reader = Reader(codex.ok("open_live_stream")["url"])
+    reader.status()
+    stalled = Reader(url)
+    debug("expire-tickets")
+    late = Reader(url)
+    check("an address that has run out: 404", late.status() == 404)
+    late.close()
+    time.sleep(1.5)
+    check("what is open goes on", reader.picture() and reader.picture() and encoders(2))
+    debug("revoke?tool=codex")
+    started = time.monotonic()
+    try:
+        while reader.picture():
+            pass
+    except (OSError, AssertionError, KeyError, http.client.HTTPException):
+        pass
+    check("disconnecting ends it at once", time.monotonic() - started < 1 and encoders(1))
+    check("and nothing of it stays visible", "Codex" not in item()["label"], item()["label"])
+    reader.close()
+    stalled.close()
+    stop(claude)
+    old = Reader(url)
+    check("the recording is over: 404", old.status() == 404)
+    old.close()
+    app.quit()
+
+    app.launch()
+    record(claude)
+    url = claude.ok("open_live_stream", {"fps": 30})["url"]
+    decoder = Decoder(url)
+    until(lambda: len(decoder.numbers) > 60, "two seconds")
+
+    def lags():
+        """How many pictures ffmpeg's newest is behind a look taken after it."""
+        result = []
+        for _ in range(10):
+            newest = decoder.numbers[-1]
+            result.append(drawn_numbers(look(claude, max_edge=640)[1])[0] - newest)
+            time.sleep(0.13)
+        return result
+
+    behind = lags()
+    check("30 fps: at most 5 pictures behind", max(behind) <= 5, behind)
+    print(f"       behind by {behind}")
+    steps = [b - a for a, b in zip(decoder.numbers, decoder.numbers[1:])]
+    check("always forwards, and most of them arrive", min(steps) >= 0
+          and len(set(decoder.numbers)) > 0.8 * (decoder.numbers[-1] - decoder.numbers[0]), steps)
+    # A reader that takes a break.
+    decoder.process.send_signal(signal.SIGSTOP)
+    time.sleep(5)
+    decoder.process.send_signal(signal.SIGCONT)
+    time.sleep(1.5)
+    behind = lags()
+    check("after a break of 5 s: up to date again", max(behind) <= 5, behind)
+    print(f"       behind by {behind}")
+
+    # Everybody at once: two streams of each tool, and looks in between.
+    others = [Reader(claude.ok("open_live_stream", {"fps": 30, "max_edge": 2576})["url"])]
+    others += [Reader(codex.ok("open_live_stream", {"fps": 30, "max_edge": 2576})["url"]) for _ in range(2)]
+    jobs = [in_background(lambda r=r: [r.status()] + [r.picture() for _ in range(60)]) for r in others]
+    jobs += [in_background(lambda: [look(Client(), max_edge=2576) for _ in range(20)]) for _ in range(4)]
+    served = all(None not in job.result(60) for job in jobs)
+    held = counters()["most_buffers_held"]
+    check("however many watch, one capture buffer is held at most", served and held == 1, held)
+    for reader in others:
+        reader.close()
+
+    debug("user-pause")
+    # ffmpeg itself holds back one picture until the next, or its repetition.
+    time.sleep(1.5)
+    count, last = len(decoder.numbers), decoder.numbers[-1]
+    error = claude.error("open_live_stream")
+    check("paused: no new stream", error["code"] == "paused", error)
+    reader = Reader(url)
+    check("nor from an address there is", reader.status() == 409)
+    reader.close()
+    time.sleep(3.2)
+    check("an open one repeats the last picture", set(decoder.numbers[count:]) == {last}
+          and 2 <= len(decoder.numbers) - count <= 4, decoder.numbers[count - 3:])
+    debug("user-pause")
+    until(lambda: decoder.numbers[-1] != last, "the next picture")
+    check("nothing from inside the pause", not any(last + 15 < n < last + 85 for n in decoder.numbers), last)
+
+    # What the example does.
+    folder = tempfile.mkdtemp()
+    offer = claude.ok("open_live_stream")
+    example = subprocess.Popen(["/bin/zsh", "-c", offer["example"]], cwd=folder,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    time.sleep(4)
+    debug("user-stop")
+    code, errors = decoder.end()
+    check("stopping ends ffmpeg without an error", code == 0 and errors == "", (code, errors))
+    out, err = example.communicate(timeout=10)
+    pictures = sorted(os.listdir(os.path.join(folder, "frames")))
+    check("the example writes pictures and ends well", example.returncode == 0 and len(pictures) >= 5
+          and err == b"", (example.returncode, len(pictures), err))
+    shutil.rmtree(folder)
+    until(lambda: state(claude) == "idle", "the end")
+    check("no encoder is left after the recording", encoders(0))
+    record(claude)
+    check("the next recording starts without the symbol", item()["zones"] == [], item())
+
+    # Somebody opens a stream and never reads.
+    lazy = Reader(claude.ok("open_live_stream", {"fps": 30, "max_edge": 2576})["url"])
+    until(lambda: counters()["encoders"] == 1, "the stream")
+    time.sleep(4)
+    debug("user-stop")
+    until(lambda: state(claude) == "idle", "the end")
+    time.sleep(6)
+    check("a reader that has stopped reading is hung up on", encoders(0), counters())
+    lazy.close()
+
+    record(claude)
+    lazy = Reader(claude.ok("open_live_stream", {"fps": 30, "max_edge": 2576})["url"])
+    until(lambda: counters()["encoders"] == 1, "the stream")
+    time.sleep(4)
+    debug("off-and-on?s=0.5")
+    time.sleep(2)
+    until(reachable, "the port")
+    check("switching off ends it too", encoders(0) and item()["zones"] == [] and state(claude) == "recording", counters())
+    lazy.close()
+
+
 TESTS = {"off": test_off, "access": test_access, "protocol": test_protocol,
          "switching": test_switching, "reading": test_reading, "waiting": test_waiting,
          "control": test_control, "targets": test_targets, "downloads": test_downloads,
-         "cards": test_cards, "setup": test_setup}
+         "cards": test_cards, "setup": test_setup, "frames": test_frames, "item": test_item,
+         "live": test_live, "stream": test_stream}
 
 
 def main():

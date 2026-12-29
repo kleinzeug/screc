@@ -103,11 +103,15 @@ final class ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate, @u
     /// Idle frames are re-composited from this, so a click ring can appear
     /// (and fade) on a screen that is not otherwise changing.
     private var lastCleanBuffer: CVPixelBuffer?
-    /// True while the previous idle frame still carried decorations, so the
+    /// True while the previous frame still carried decorations, so the
     /// frame that clears them is emitted too rather than leaving them frozen.
     private var overlayWasDrawing = false
+    /// Live streaming and agents looking on. Never affects the recording.
+    private var taps = CaptureTaps()
     #if DEBUG
     private var synthetic: SyntheticSource?
+    /// Debug mode's screen stops changing after this many frames. Set before `start`.
+    var syntheticFrameLimit: Int?
     #endif
 
     /// Space a recording leaves free on the disk beyond what turning its
@@ -249,6 +253,7 @@ final class ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate, @u
         // audio captured up to now is still on its way.
         sampleQueue.sync {
             stoppedAt = pausedSince ?? Self.hostNow
+            taps.end()
             heartbeat?.cancel()
             heartbeat = nil
             statsTicker?.cancel()
@@ -364,6 +369,7 @@ final class ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate, @u
         sampleQueue.async { [self] in
             guard pausedSince == nil, stoppedAt == nil else { return }
             pausedSince = Self.hostNow
+            taps.pause()
         }
     }
 
@@ -378,7 +384,27 @@ final class ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate, @u
             pausedSince = nil
             resumedAt = now
             recorder?.markDiscontinuity()
+            taps.resume(at: now)
         }
+    }
+
+    // MARK: - Watching along
+
+    /// `tap` gets the current picture at once, or on resuming if paused.
+    func attach(_ tap: any CaptureTap) {
+        sampleQueue.async { [self] in taps.attach(tap, at: Self.hostNow) }
+    }
+
+    /// Calls already on their way may still arrive.
+    func detach(_ tap: any CaptureTap) {
+        sampleQueue.async { [self] in taps.detach(tap) }
+    }
+
+    /// The picture as recorded right now, overlay included, with a number that rises
+    /// with every change; nil while paused. Must not be modified. Not to be called by
+    /// a tap from within its own callbacks.
+    func currentFrame() -> (CVPixelBuffer, Int)? {
+        sampleQueue.sync { taps.currentFrame.map { ($0.pixels, $0.number) } }
     }
 
     // MARK: - Timeline (sampleQueue)
@@ -420,7 +446,7 @@ final class ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate, @u
             width: width, height: height, fps: fps,
             tones: (wantsAudio ? [(.systemAudio, 440)] : [])
                 + (capturesMic ? [(.microphone, 1000)] : []),
-            queue: sampleQueue,
+            frameLimit: syntheticFrameLimit, queue: sampleQueue,
             onFrame: { [weak self] in self?.ingestFrame($0, capturedAt: $1) },
             onAudio: { [weak self] in self?.ingestAudio($0, track: $1) })
         sampleQueue.sync { synthetic = source }
@@ -515,14 +541,17 @@ final class ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate, @u
             // Keep a pristine copy first: idle frames re-composite from it, so
             // decorations can appear and fade on an otherwise static screen.
             retainCleanCopy(of: pixels)
-            InputOverlayCompositor.composite(overlay.snapshot(), area: overlayArea,
-                                             into: pixels)
+            let state = overlay.snapshot()
+            InputOverlayCompositor.composite(state, area: overlayArea, into: pixels)
+            // A click can be over before the heartbeat ever sees it.
+            overlayWasDrawing = state.hasContent
         }
         // Also when the frame is not recorded: one racing a just-appended
         // heartbeat copy can arrive marginally in the past, but it is still
         // the newest content for the next heartbeat.
         lastFrame = pixels
         lastArrivalTime = CACurrentMediaTime()
+        taps.frame(pixels, at: time)
         record(pixels, capturedAt: time, countsDrops: true)
     }
 
@@ -546,6 +575,7 @@ final class ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate, @u
               CMTimeAdd(start, sample.duration) > origin,
               let time = timeline(start)
         else { return }
+        taps.audio(sample, track: track, at: start)
         recorder.appendAudio(sample, at: time, track: track)
     }
 
@@ -567,7 +597,12 @@ final class ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate, @u
                 guard let fresh = makePixelBuffer() else { return }
                 Self.copyPixels(from: clean, to: fresh)
                 InputOverlayCompositor.composite(state, area: overlayArea, into: fresh)
-                record(fresh, capturedAt: Self.hostNow, countsDrops: false)
+                // From now on this is what an idle screen repeats, not a picture with a
+                // click that is over.
+                lastFrame = fresh
+                let now = Self.hostNow
+                taps.frame(fresh, at: now)
+                record(fresh, capturedAt: now, countsDrops: false)
                 return
             }
         }

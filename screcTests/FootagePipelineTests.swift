@@ -119,7 +119,7 @@ final class FootagePipelineTests: XCTestCase {
             var channels = 1
             while let buffer = output.copyNextSampleBuffer() {
                 if video, let pixels = CMSampleBufferGetImageBuffer(buffer) {
-                    result.frames.append((number(in: pixels), buffer.presentationTimeStamp.seconds))
+                    result.frames.append((SyntheticSource.number(in: pixels), buffer.presentationTimeStamp.seconds))
                 } else if let data = try buffer.dataBuffer?.dataBytes() {
                     channels = Int(buffer.formatDescription?
                         .audioStreamBasicDescription?.mChannelsPerFrame ?? 1)
@@ -135,17 +135,6 @@ final class FootagePipelineTests: XCTestCase {
             }
         }
         return result
-    }
-
-    private func number(in pixels: CVPixelBuffer) -> Int {
-        CVPixelBufferLockBaseAddress(pixels, .readOnly)
-        defer { CVPixelBufferUnlockBaseAddress(pixels, .readOnly) }
-        let width = CVPixelBufferGetWidth(pixels), bits = SyntheticSource.counterBits
-        let row = CVPixelBufferGetBaseAddress(pixels)!
-            .advanced(by: 30 * CVPixelBufferGetBytesPerRow(pixels)).assumingMemoryBound(to: UInt8.self)
-        return (0..<bits).reduce(0) { value, bit in
-            value << 1 | (row[(bit * 2 + 1) * width / (bits * 2) * 4 + 1] > 127 ? 1 : 0)
-        }
     }
 
     /// Where the tone's phase or level is off, in seconds. `offset` is the
@@ -378,22 +367,41 @@ final class FootagePipelineTests: XCTestCase {
 
     // MARK: - Leftovers
 
+    /// A crash loses the frames behind the tear and nothing else. With B-frames that can
+    /// leave a gap: frames are stored in decode order, so of 53, 51, 50, 52 the last ones
+    /// are missing although 53 is there. The one before is shown for longer then.
     func testATruncatedChunkIsReadableUpToTheTear() async throws {
         let feed = try Feed(config(), in: directory, queue: queue)
         feed.record(frames: 60)
+        // As a crash would leave it. The encoder still delivers, on this queue.
         let source = ChunkFile.url(in: directory, id: 0)
-        let whole = try ChunkFile.read(source)
+        let written = try queue.sync { try Data(contentsOf: source) }
+        let snapshot = directory.appendingPathComponent("snapshot.footage")
+        try written.write(to: snapshot)
+        let whole = try ChunkFile.read(snapshot)
         XCTAssertNil(whole.end)
-        let torn = directory.appendingPathComponent("torn.footage")
-        try Data(contentsOf: source).dropLast(1000).write(to: torn)
-        let contents = try ChunkFile.read(torn)
-        XCTAssertLessThan(contents.samples.count, whole.samples.count)
-        let url = directory.appendingPathComponent("torn.mp4")
-        try await ClipJoiner.join(chunks: [contents], start: contents.start,
-                                  end: contents.effectiveEnd, to: url)
-        let numbers = try await decode(url).frames.map(\.number)
-        XCTAssertEqual(numbers, Array(0..<numbers.count))
-        XCTAssertGreaterThan(numbers.count, 40)
+        func number(_ frame: EncodedSample) -> Int { Int((frame.pts.seconds * 30).rounded()) }
+        let frames = whole.samples.filter { $0.track == .video }
+        XCTAssertGreaterThan(frames.count, 50)
+
+        // In the middle of each of the last frames, so in every place a group of
+        // B-frames can be torn.
+        for index in frames.indices.suffix(9) {
+            let data = frames[index].data
+            let torn = directory.appendingPathComponent("torn.footage")
+            try written.prefix(data.startIndex + data.count / 2).write(to: torn)
+            let contents = try ChunkFile.read(torn)
+            let kept = contents.samples.filter { $0.track == .video }
+            XCTAssertEqual(kept.map(number), frames[..<index].map(number))
+            let url = directory.appendingPathComponent("torn.mp4")
+            try await ClipJoiner.join(chunks: [contents], start: contents.start,
+                                      end: contents.effectiveEnd, to: url)
+            let decoded = try await decode(url).frames
+            XCTAssertEqual(decoded.map(\.number), kept.map(number).sorted())
+            for frame in decoded {
+                XCTAssertEqual(frame.time, Double(frame.number) / 30, accuracy: 0.001)
+            }
+        }
         _ = feed.finish()
     }
 

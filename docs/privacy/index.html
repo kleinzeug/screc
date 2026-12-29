@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Privacy — screc</title>
-<meta name="description" content="screc collects nothing, transmits nothing, and makes no network requests. Recordings stay on your Mac, where you put them.">
+<meta name="description" content="The developer of screc receives nothing. Live streaming and AI agents are optional and off by default; this page says who sees what when you use them.">
 <link rel="canonical" href="https://screc.app/privacy">
 <meta name="robots" content="index,follow">
 <style>
@@ -51,36 +51,126 @@
   <a class="brand" href="/"><span class="dot">●</span> screc</a>
 
   <h1>Privacy</h1>
-  <p class="sub">Last updated 21 August 2026</p>
+  <p class="sub">Last updated 29 December 2026</p>
 
-  <p class="lede">screc collects no data about you, transmits nothing, and makes
-  no network requests at all. There is no analytics, no crash reporting, no
-  account, and no telemetry of any kind.</p>
+  <p class="lede">The developer of screc receives nothing from you: no analytics,
+  no crash reports, no account, no telemetry. Unless you switch on one of the two
+  optional features below, screc makes no network connections at all.</p>
 
   <h2>What screc does with your recordings</h2>
   <p>Recordings are written to the location you choose — a temporary folder that
-  clears itself by default, or any folder you point it at. They stay on your Mac.
-  screc never uploads them, never inspects their contents, and has no server to
-  send them to.</p>
+  clears itself by default, or any folder you point it at. screc never inspects
+  their contents and has no server to send them to. They leave your Mac only if
+  you send them somewhere, or through one of these two features, both of which
+  are <strong>off by default</strong>:</p>
+  <ul>
+    <li><a href="#live">Live streaming</a> lets people you invite watch a
+    recording in their browser while it runs.</li>
+    <li><a href="#agents">AI agents</a> lets Claude Code or Codex on your Mac work
+    with screc.</li>
+  </ul>
+
+  <h2 id="live">Live streaming (off by default)</h2>
+  <p>While this is switched on, screc connects to the internet during every
+  recording, so that people with your link can find it. Without a recording it
+  connects to nothing. Four parties are involved:</p>
+  <ul>
+    <li><strong>The people you let in</strong> see and hear what is being recorded,
+    and could record it themselves. Picture and sound go directly from your Mac to
+    their browser, encrypted. For that, their browser learns your internet address
+    and the address of your Mac in its own network, and your Mac learns theirs.
+    Someone with your permanent link whom you have not let in learns neither your
+    address nor what is on the screen, but can tell that you are recording. A link
+    for a single recording lets in whoever has it, until you remove somebody; from
+    then on, newcomers on it have to ask, too.</li>
+    <li><strong>Public relay servers</strong> pass on the messages with which both
+    sides find each other. They are run by others, in the open
+    <a href="https://nostr.com">Nostr</a> network: relay.primal.net,
+    relay.snort.social, nos.lol, relay.nostr.net, relay.ditto.pub and
+    offchain.pub. They see the internet addresses of your Mac and of whoever opens
+    the link, when messages are sent and how long they are, and can recognise them
+    as coming from screc. With a permanent link they can tell that messages from
+    different days belong together. The messages are encrypted; relays cannot read
+    names, codes or anything else in them, and picture and sound never pass
+    through them. They may keep messages for some minutes, or longer if their
+    operator decides so.</li>
+    <li><strong>Cloudflare</strong> runs the STUN server (stun.cloudflare.com) that
+    tells your Mac its own address on the internet. It is asked when somebody is
+    let in, sees that address, and learns nothing about the recording.</li>
+    <li><strong>A TURN server</strong>, only if you enter one in Settings. It passes
+    on the encrypted stream when a direct connection is impossible, and sees the
+    addresses of both sides, but not the content. If you let viewers use it too,
+    everyone you let in receives its user name and password.</li>
+  </ul>
+  <p><strong>On your Mac</strong> screc stores the permanent link, the names people
+  gave themselves and a key by which their browser is recognised, and the TURN
+  server's details, in a file only your user account can read. You can remove each
+  person in Settings. Resetting the link removes all of them and makes the old link
+  worthless. <em>Stop Sharing</em> disconnects everyone at once, and so does
+  switching the feature off.</p>
+  <p><strong>If you watch</strong> somebody's recording at screc.app/live, the person
+  recording sees the name you enter, and the parties above see your internet
+  address as described. Your browser stores, for each link, that name, a key and
+  whether you prefer Realtime or Quality; clearing the site's data deletes them.
+  The page sets no cookies and loads nothing from third parties. It is hosted by
+  GitHub Pages, like the rest of this site, so GitHub sees your address when you
+  open it. The secret part of a link, after the # sign, is not sent to GitHub or
+  anyone else.</p>
+
+  <h2 id="agents">AI agents (off by default)</h2>
+  <p>While this is switched on, screc accepts connections from programs on this Mac
+  only, not from the network, and only from tools you have connected yourself:
+  Claude Code, Codex, or both. screc itself sends nothing to the internet for this.
+  <strong>But what a connected tool reads, it passes on to its provider</strong>
+  (Anthropic for Claude Code, OpenAI for Codex), because that is where its model
+  runs. What happens to it there is a matter between you and that provider, under
+  its terms and privacy policy.</p>
+  <p>A connected tool can, without asking each time:</p>
+  <ul>
+    <li>see what screc is doing, its output settings, your displays, and the names
+    of open windows and their apps, also when nothing is being recorded;</li>
+    <li>see the area being recorded while a recording runs, as single pictures or
+    as continuous video without sound;</li>
+    <li>list your recordings and read the files, including their sound;</li>
+    <li>start, pause and stop recordings, save clips and change the output
+    settings;</li>
+    <li>show you small cards on the screen, and read what you answer there.</li>
+  </ul>
+  <p>The menu bar always shows that a recording is running, and also when a tool is
+  looking at it. It does not show when a tool reads a finished file. The cards are
+  designed to be left out of screc's own recordings; other apps that record the
+  screen may show them.</p>
+  <p>screc stores which tools are connected, since when, when each was last used, and
+  a fingerprint (hash) of its access key. The key itself is in the tool's own
+  configuration. <em>Disconnect</em> in Settings ends a tool's access at once.
+  What it has read or copied before, you would have to delete there.</p>
 
   <h2>Permissions, and why they are asked for</h2>
   <ul>
     <li><strong>Screen Recording</strong> — required by macOS before any app can
-    capture the screen. Used only while you are recording.</li>
+    capture the screen or see the names of other apps' windows. Used while you are
+    recording, while you choose what to record, and when an AI agent you have
+    connected asks which windows are open.</li>
     <li><strong>Microphone</strong> — off by default. Requested only if you turn
     on microphone capture, and used only while recording, to add your voice to
     the recording.</li>
     <li><strong>Input Monitoring</strong> — off by default. Requested only if you
     turn on the keystroke visualization, which draws the keys you press into the
     recording as a teaching aid. Keystrokes are drawn and then discarded: nothing
-    is stored, logged, or transmitted.</li>
+    is stored or logged, and they leave your Mac only as part of that picture, if
+    you share it.</li>
+    <li><strong>Local Network</strong> — asked for by macOS when somebody in your own
+    network watches a live stream. Used for nothing else.</li>
   </ul>
   <p>Each of these is granted by you in System Settings and can be revoked there
   at any time.</p>
 
   <h2>Third parties</h2>
-  <p>None. screc bundles no analytics or advertising libraries, and shares data
-  with nobody, because it has no data to share.</p>
+  <p>screc bundles no analytics or advertising libraries, and sells or gives data to
+  nobody. With both optional features off, no third party is involved. With them on,
+  they are the ones named above: the relays, Cloudflare and, if you enter one, your
+  TURN server for live streaming; the provider of the tool you connect for AI
+  agents.</p>
 
   <h2>Links you can choose to open</h2>
   <p>The app contains links to this site, to the source repository on GitHub, and
@@ -97,9 +187,11 @@
   of age.</p>
 
   <h2>Changes</h2>
-  <p>Should this ever change — it is not planned — the revised policy will appear
-  on this page with a new date, and any release that begins collecting data would
-  say so in its release notes.</p>
+  <p>The version of 21 August 2026 said that screc makes no network requests at all.
+  That is still so as long as live streaming and AI agents are switched off; both
+  came later, and this page was extended for them. Further changes will appear here
+  with a new date. Any release that begins collecting data, which is not planned,
+  would say so in its release notes.</p>
 
   <h2>Contact</h2>
   <p>Questions about privacy, or anything else:

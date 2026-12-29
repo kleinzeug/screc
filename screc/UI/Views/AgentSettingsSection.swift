@@ -11,7 +11,7 @@ struct AgentSettingsSection: View {
         Section("AI Agents") {
             Toggle("Allow AI agents to use screc", isOn: Binding(
                 get: { agents.isEnabled }, set: { agents.setEnabled($0) }))
-            Text("Connected tools can start and stop recordings, read your recordings, see the names of open windows and show you messages. What they read is sent to their provider (Anthropic or OpenAI). The menu bar always shows when screc is recording.")
+            Text("Connected tools can start and stop recordings, see the recorded area live, read your recordings, see the names of open windows and show you messages. What they read is sent to their provider (Anthropic or OpenAI). The menu bar always shows recording and watching.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             problem
@@ -107,7 +107,7 @@ private struct AgentToolRow: View {
                     Menu {
                         Button("New Setup…") { connect() }
                             .disabled(agents.status != .on)
-                        Button("Copy Skill Only") { Self.copy(AgentSetupText.bundledSkill) }
+                        Button("Copy Skill Only") { Clipboard.copy(AgentSetupText.bundledSkill) }
                     } label: {
                         Image(systemName: "ellipsis.circle")
                     }
@@ -119,19 +119,19 @@ private struct AgentToolRow: View {
             }
             if let setup {
                 hint("Copied. Paste it into Terminal and press Return.") {
-                    Button("Copy Again") { Self.copy(setup, isSecret: true) }
-                    Button("Copy Skill Only") { Self.copy(AgentSetupText.bundledSkill) }
+                    Button("Copy Again") { Clipboard.copy(setup, isSecret: true) }
+                    Button("Copy Skill Only") { Clipboard.copy(AgentSetupText.bundledSkill) }
                     Button("Cancel") { agents.cancelSetup(of: tool) }
                 }
             } else if pairing == nil, agents.disconnected.contains(tool) {
                 hint("\(tool.label) can no longer use screc. To remove it there as well:") {
-                    Button("Copy Command") { Self.copy(AgentSetupText.removal(of: tool)) }
+                    Button("Copy Command") { Clipboard.copy(AgentSetupText.removal(of: tool)) }
                 }
             }
         }
     }
 
-    private func connect() { Self.copy(agents.connect(tool), isSecret: true) }
+    private func connect() { Clipboard.copy(agents.connect(tool), isSecret: true) }
 
     private func status(_ pairing: AgentPairings.Pairing?, now: Date) -> some View {
         let isUsable = agents.status == .on
@@ -173,16 +173,6 @@ private struct AgentToolRow: View {
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8, content: buttons)
                 .controlSize(.small)
-        }
-    }
-
-    /// Clipboard managers keep no record of what is marked as secret.
-    private static func copy(_ text: String, isSecret: Bool = false) {
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
-        if isSecret {
-            pasteboard.setString("", forType: .init("org.nspasteboard.ConcealedType"))
         }
     }
 }

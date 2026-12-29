@@ -9,6 +9,8 @@ struct AgentRouter: Sendable {
     let mcp: @Sendable (AgentHTTPRequest, AgentTool) async -> AgentHTTPResponse
     /// `/files/…`, which has its own kind of permission.
     let files: @Sendable (AgentHTTPRequest) -> AgentHTTPResponse
+    /// `/live/…`, likewise.
+    let live: @Sendable (AgentHTTPRequest) async -> AgentHTTPResponse
     #if DEBUG
     let debug: @Sendable (AgentHTTPRequest, AgentTool) async -> AgentHTTPResponse?
     #endif
@@ -22,6 +24,7 @@ struct AgentRouter: Sendable {
         // Never answered with CORS headers.
         guard request.header("origin") == nil else { return .text(403, "Not for web pages") }
         if request.path.hasPrefix(AgentDownloads.prefix) { return files(request) }
+        if request.path.hasPrefix(AgentLiveStreams.prefix) { return await live(request) }
         guard let token = AgentPairings.bearerToken(request.header("authorization")),
               let tool = pairings.authenticate(token)
         else {

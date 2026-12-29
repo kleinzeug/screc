@@ -15,12 +15,26 @@ All notable changes to screc. Versions follow [semantic versioning](https://semv
   since the previous save, with no gap or overlap between the parts. A short
   "✓ saved" in the menu bar is all the feedback there is; nothing takes the
   focus.
+- **Live streaming** (off by default): Settings › Live Streaming lets people
+  watch a recording in their browser while it runs. The link button in the menu
+  bar copies a link for this recording; the permanent link works for all of
+  them, and you let each new person in once. The menu bar shows how many are
+  watching or waiting, with Allow, Deny, Kick and Stop Sharing one click away.
+  Picture and sound go directly from your Mac to the viewers, encrypted; public
+  relay servers and one of Cloudflare help to connect and see your internet
+  address. Viewers choose between Realtime and Quality, which is about three
+  seconds behind and smoother, and are told when their connection is too slow.
+  Nothing is connected without a recording, or while the feature is off.
+- **Acknowledgements** in Settings › About.
 - **AI agents** (off by default): Settings › AI Agents connects Claude Code or
   Codex on this Mac with one paste into Terminal. A connected tool can start,
   pause and stop recordings, save clips, change the output settings, wait until
-  a recording is finished and work with the file. It can also show you cards
-  with its progress, its questions and its results, which stay out of screc's
-  recordings. *Disconnect* takes all of that away at once.
+  a recording is finished and work with the file. It can also look at what is
+  being recorded, or follow it live; ✨ in the menu-bar item shows that, and a
+  click on it names the tool and offers *Disconnect*. And it can show you cards
+  with its progress, its questions and its results, designed to stay out of
+  screc's recordings. What a tool reads, it sends to its provider (Anthropic or
+  OpenAI).
 - **Recordings survive a crash.** Footage is written in a form that is readable
   at any moment; whatever a crash leaves behind is put together at the next
   launch and listed as "recovered".
@@ -32,6 +46,9 @@ All notable changes to screc. Versions follow [semantic versioning](https://semv
 
 ### Changed
 
+- **The privacy page** says who can see what when live streaming or AI agents are
+  switched on. With both off, screc still makes no network connections.
+- Building from source needs Xcode 26.2 or later.
 - Finished files are put together from the encoded footage when you stop,
   without encoding again. That takes a moment for long recordings, and needs
   the size of the recording as free space once more while it lasts.
@@ -42,6 +59,8 @@ All notable changes to screc. Versions follow [semantic versioning](https://semv
 
 ### Fixed
 
+- With mouse clicks shown, a click could reappear at the end of a recording if the
+  screen did not change any more.
 - GIFs no longer lose frames when the recording's frame rate equals the GIF's:
   a frame captured a moment early was skipped.
 

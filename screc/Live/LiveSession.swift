@@ -1,0 +1,590 @@
+import CoreMedia
+import Foundation
+
+/// Where a session gets its picture and sound: the engine, or a stand-in for tests.
+protocol LiveSource: AnyObject, Sendable {
+    func attach(_ tap: any CaptureTap)
+    func detach(_ tap: any CaptureTap)
+}
+
+extension ScreenRecorderEngine: LiveSource {}
+
+/// What the interface shows.
+struct LiveStatus: Equatable, Sendable {
+    struct Waiting: Equatable, Sendable {
+        let visitor: LiveProtocol.Visitor
+        let name: String
+        let code: String
+    }
+    struct Viewer: Equatable, Sendable {
+        let peer: LiveProtocol.PeerID
+        let visitor: LiveProtocol.Visitor
+        let name: String
+        let code: String
+        /// System uptime when they connected.
+        let since: TimeInterval
+        let tier: LiveRateController<LiveProtocol.PeerID>.Tier
+    }
+    var waiting: [Waiting] = []
+    /// Connected ones only.
+    var viewers: [Viewer] = []
+    /// How many relays can be reached right now. None: nobody can join.
+    var relays = 0
+    /// Links that work. None after `stopSharing`; no relay is needed then.
+    var openLinks: Set<LiveLink.Kind> = [.permanent]
+    var isEncoding = false
+    /// Bits per second the encoder is aiming for.
+    var bitrate = 0
+}
+
+/// Everything live streaming does during one recording: listens on the relays, lets
+/// visitors in, and sends them picture and sound. Nothing is captured or encoded
+/// before a viewer is connected.
+///
+/// Works on its own queue. Create one per recording and call `end` when it is over.
+final class LiveSession: @unchecked Sendable {
+    struct Configuration: Sendable {
+        var permanentLink: LiveHostKeys
+        /// Approved on the permanent link.
+        var remembered: [VisitorKey: String] = [:]
+        var viewerLimit = 5
+        /// Asked whenever somebody connects.
+        var startsInQuality: @Sendable () -> Bool = { false }
+        var format: LiveFormat
+        var servers = RTCPeer.Servers()
+        /// Hands the TURN server's credentials to every viewer.
+        var sharesTURN = false
+        /// Instead of the built-in table. For tests.
+        var relays: [String]?
+        var relayTiming = RelayPool.Timing()
+        var now: @Sendable () -> Date = { Date() }
+    }
+
+    /// Gathering addresses may never finish when a server does not answer.
+    private static let gatheringTime = 2.0
+    /// Encoder and tap outlive the last viewer by this, for a reload.
+    private static let lingerTime = 5.0
+    private static let slowKeyframeInterval = 5.0
+    private static let slowNoticeTime = 10.0
+    /// Chrome takes about 0.3 s to start its audio output. What arrives before that, it
+    /// plays late, and needs four seconds to catch up with the picture.
+    private static let soundDelay = 0.5
+    /// Sound takes longer to be heard than a picture to be shown: it comes in buffers, and
+    /// browsers play it with a delay. Chrome holds the picture back to match, but takes ten
+    /// seconds to get there. Asking for this many milliseconds gets there at once.
+    private static let pictureDelay = 100
+
+    private let queue = DispatchQueue(label: "app.screc.live.session", qos: .userInitiated)
+    private let source: any LiveSource
+    private let onStatus: @Sendable (LiveStatus) -> Void
+    private let onRenamed: @Sendable (VisitorKey, String) -> Void
+
+    // MARK: Confined to `queue`
+
+    private var configuration: Configuration
+    private var rules: LiveProtocol
+    private var keys: [LiveLink.Kind: LiveHostKeys] = [:]
+    private var pool: RelayPool?
+    private var peers: [LiveProtocol.PeerID: Peer] = [:]
+    private var rates: LiveRateController<LiveProtocol.PeerID>
+    private var media: LiveMedia?
+    private var bitrate: Int
+    private var isPaused = false
+    private var isEnded = false
+    private var relays = 0
+    private var ticker: DispatchSourceTimer?
+    private var status = LiveStatus()
+
+    private final class Peer {
+        let connection: RTCPeer
+        let visitor: LiveProtocol.Visitor
+        var hasOffered = false
+        /// The tracks can be used. That comes before the connection is complete, and a
+        /// visitor's program could leave it at that.
+        var hasTracks = false
+        /// The user can see them, so they get pictures, from the next keyframe on.
+        var isOpen = false
+        /// Taken up once a second: every name costs work on the main thread.
+        var newName: String?
+        var openedAt = 0.0
+        var needsKeyframe = true
+        var lastKeyframe = 0.0
+        var tier = LiveRateController<LiveProtocol.PeerID>.Tier.full
+        var tierSince = 0.0
+        /// The page says that the connection is too slow.
+        var isToldSlow = false
+        /// Video sent in the last moments, for the rate controller.
+        var sent: [(time: Double, bytes: Int)] = []
+
+        init(_ connection: RTCPeer, _ visitor: LiveProtocol.Visitor) {
+            self.connection = connection
+            self.visitor = visitor
+        }
+    }
+
+    /// The callbacks run on the session's queue. `onRenamed` is about remembered visitors.
+    init(source: any LiveSource, configuration: Configuration,
+         onRenamed: @escaping @Sendable (VisitorKey, String) -> Void,
+         onStatus: @escaping @Sendable (LiveStatus) -> Void) {
+        self.source = source
+        self.configuration = configuration
+        self.onStatus = onStatus
+        self.onRenamed = onRenamed
+        rules = LiveProtocol(viewerLimit: configuration.viewerLimit,
+                             remembered: configuration.remembered)
+        if configuration.sharesTURN, let turn = configuration.servers.turn {
+            rules.sharedICEServers = [LiveICEServer(urls: "turn:\(turn.host):\(turn.port)",
+                                                    username: turn.user, credential: turn.password)]
+        }
+        bitrate = configuration.format.bitrate
+        rates = LiveRateController(maximum: Double(bitrate))
+        status.bitrate = bitrate
+        keys[.permanent] = configuration.permanentLink
+        perform { $0.rules.recordingStarted() }
+    }
+
+    // MARK: The user's side, from any thread
+
+    /// Makes the link on the first call. Nil once the recording is over.
+    func recordingLink() -> String? {
+        queue.sync {
+            guard !isEnded else { return nil }
+            if let existing = keys[.recording] { return existing.link.url }
+            let new = LiveHostKeys(kind: .recording)
+            keys[.recording] = new
+            rules.openRecordingLink()
+            listen()
+            update()
+            return new.link.url
+        }
+    }
+
+    func allow(_ visitor: LiveProtocol.Visitor) {
+        perform { $0.rules.allow(visitor, at: Self.uptime) }
+    }
+    func deny(_ visitor: LiveProtocol.Visitor) { perform { $0.rules.deny(visitor) } }
+    func kick(_ visitor: LiveProtocol.Visitor) { perform { $0.rules.kick(visitor) } }
+    func forget(_ key: VisitorKey) { perform { $0.rules.forget(key) } }
+    func setViewerLimit(_ limit: Int) {
+        perform {
+            $0.rules.viewerLimit = limit
+            return []
+        }
+    }
+
+    /// Disconnects everyone and makes both links useless, the permanent one until the
+    /// next recording.
+    func stopSharing() {
+        perform {
+            let effects = $0.rules.stopSharing()
+            $0.keys = [:]
+            return effects
+        }
+    }
+
+    func resetPermanentLink(to new: LiveHostKeys) {
+        perform {
+            if $0.keys[.permanent] != nil { $0.keys[.permanent] = new }
+            return $0.rules.permanentLinkReset()
+        }
+    }
+
+    /// The recording is over. Nothing works afterwards.
+    func end() {
+        perform {
+            let effects = $0.rules.recordingEnded()
+            $0.keys = [:]
+            $0.isEnded = true
+            return effects
+        }
+    }
+
+    // MARK: Rules
+
+    private static var uptime: Double { ProcessInfo.processInfo.systemUptime }
+
+    private func perform(_ change: @escaping @Sendable (LiveSession) -> [LiveProtocol.Effect]) {
+        queue.async { [self] in
+            guard !isEnded else { return }
+            run(change(self))
+            if isEnded { stopMedia() }
+            listen()
+        }
+    }
+
+    private func run(_ effects: [LiveProtocol.Effect]) {
+        for effect in effects {
+            switch effect {
+            case .send(let message, let visitor):
+                guard let keys = keys[visitor.link], let json = try? message.json(),
+                      let wire = try? keys.seal(json, to: visitor.key) else { continue }
+                pool?.publish(topic: keys.secrets.down(visitor.key), content: wire)
+            case .sendHint(let kind):
+                listen()
+                guard let keys = keys[kind], let wire = try? keys.sealHint() else { continue }
+                pool?.publish(topic: keys.secrets.all, content: wire)
+            case .createPeer(let id, let visitor):
+                connect(id, visitor)
+            case .acceptAnswer(let id, let sdp):
+                if peers[id]?.connection.accept(answer: sdp) == false { drop(id) }
+            case .closePeer(let id, let reason):
+                close(id, reason)
+            case .renamed(let key, let name):
+                onRenamed(key, name)
+            }
+        }
+        update()
+    }
+
+    private func update() {
+        updateTicker()
+        var status = LiveStatus()
+        status.waiting = rules.waiting.map {
+            .init(visitor: $0.visitor, name: $0.name, code: code(of: $0.visitor))
+        }
+        status.viewers = rules.viewers.compactMap { viewer in
+            viewer.connectedSince.map {
+                .init(peer: viewer.peer, visitor: viewer.visitor, name: viewer.name,
+                      code: code(of: viewer.visitor), since: $0,
+                      tier: peers[viewer.peer]?.tier ?? .full)
+            }
+        }
+        status.relays = relays
+        status.openLinks = Set(keys.keys)
+        status.isEncoding = media != nil
+        status.bitrate = bitrate
+        guard status != self.status else { return }
+        if status.viewers.count != self.status.viewers.count {
+            broadcast(.viewers(status.viewers.count))
+        }
+        self.status = status
+        onStatus(status)
+    }
+
+    private func code(of visitor: LiveProtocol.Visitor) -> String {
+        keys[visitor.link]?.secrets.code(visitor.key) ?? ""
+    }
+
+    private func updateTicker() {
+        guard !rules.viewers.isEmpty || !rules.waiting.isEmpty else {
+            ticker?.cancel()
+            ticker = nil
+            return
+        }
+        guard ticker == nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + 1, repeating: 1)
+        timer.setEventHandler { [weak self] in self?.tick() }
+        timer.resume()
+        ticker = timer
+    }
+
+    private func tick() {
+        let now = Self.uptime
+        rates.tick(at: now)
+        applyRates()
+        if peers.values.contains(where: {
+            $0.isOpen && $0.tier == .keyframes && now - $0.lastKeyframe >= Self.slowKeyframeInterval
+        }) { media?.requestKeyframe() }
+        run(peers.flatMap { id, peer in takeName(of: peer, id) } + rules.tick(at: now))
+    }
+
+    private func takeName(of peer: Peer, _ id: LiveProtocol.PeerID) -> [LiveProtocol.Effect] {
+        guard let name = peer.newName else { return [] }
+        peer.newName = nil
+        return rules.rename(id, to: name)
+    }
+
+    // MARK: Relays
+
+    /// Connects while a link is open, and not otherwise.
+    private func listen() {
+        guard !keys.isEmpty else {
+            pool?.stop()
+            pool = nil
+            relays = 0
+            update()
+            return
+        }
+        if pool == nil {
+            let urls = configuration.relays
+                ?? configuration.permanentLink.link.relays.union(RelayTable.current).urls
+            pool = RelayPool(
+                urls: urls, queue: queue, timing: configuration.relayTiming, now: configuration.now,
+                onMessage: { [weak self] in self?.received($1, on: $0) },
+                onConnections: { [weak self] count in
+                    self?.relays = count
+                    self?.update()
+                })
+        }
+        let topics = keys.values.map(\.secrets.up).sorted()
+        guard topics != listeningTo || relays == 0 else { return }
+        listeningTo = topics
+        pool?.subscribe(to: topics)
+    }
+
+    private var listeningTo: [String] = []
+
+    private func received(_ wire: String, on topic: String) {
+        guard let (kind, keys) = keys.first(where: { $0.value.secrets.up == topic }),
+              let (sender, json) = try? keys.open(wire),
+              let message = VisitorMessage(json: json) else { return }
+        run(rules.receive(message, from: .init(link: kind, key: sender), at: Self.uptime))
+    }
+
+    // MARK: Peers
+
+    private func connect(_ id: LiveProtocol.PeerID, _ visitor: LiveProtocol.Visitor) {
+        let created = RTCPeer(
+            servers: configuration.servers,
+            videoHistory: RTCPeer.history(bitrate: configuration.format.bitrate),
+            playoutDelay: configuration.format.gains.isEmpty ? 0 : Self.pictureDelay, queue: queue,
+            onEvent: { [weak self] in self?.handle($0, from: id) })
+        guard let created, created.start() else {
+            Log.live.error("could not create a peer")
+            rules.peerGone(id)
+            return
+        }
+        peers[id] = Peer(created, visitor)
+        queue.asyncAfter(deadline: .now() + Self.gatheringTime) { [weak self] in self?.offer(id) }
+    }
+
+    private func offer(_ id: LiveProtocol.PeerID) {
+        guard let peer = peers[id], !peer.hasOffered, let offer = peer.connection.offer else { return }
+        peer.hasOffered = true
+        run(rules.offerReady(id, sdp: offer, at: Self.uptime))
+    }
+
+    private func handle(_ event: RTCPeer.Event, from id: LiveProtocol.PeerID) {
+        guard let peer = peers[id] else { return }
+        let now = Self.uptime
+        switch event {
+        case .gathered:
+            offer(id)
+        case .connected:
+            run(rules.peerConnected(id, at: now))
+            Log.live.info("viewer connected (\(peer.connection.route ?? "", privacy: .public))")
+            openIfShown(id)
+        case .videoOpen:
+            peer.hasTracks = true
+            openIfShown(id)
+        case .channelOpen:
+            if isPaused { peer.connection.send(HostNotice.paused.json) }
+            peer.connection.send(HostNotice.quality(configuration.startsInQuality()).json)
+            peer.connection.send(HostNotice.viewers(status.viewers.count).json)
+        case .keyframeRequest:
+            peer.needsKeyframe = true
+            media?.requestKeyframe()
+        case .estimate(let bitrate):
+            guard peer.isOpen else { return }
+            rates.estimate(bitrate, sending: sending(to: peer, at: now), from: id, at: now)
+            applyRates()
+        case .loss(let share):
+            rates.loss(share, from: id, at: now)
+            applyRates()
+        case .message(let text):
+            switch ViewerNotice(json: text) {
+            case .name(let name): peer.newName = name
+            case .stats(isCongested: true):
+                rates.congested(id, at: now)
+                applyRates()
+            case .bye: drop(id)
+            case .stats, nil: break
+            }
+        case .gone:
+            drop(id)
+        }
+    }
+
+    /// Nobody gets picture or sound whom the menu bar does not show.
+    private func openIfShown(_ id: LiveProtocol.PeerID) {
+        guard let peer = peers[id], peer.hasTracks, !peer.isOpen,
+              status.viewers.contains(where: { $0.peer == id }) else { return }
+        let now = Self.uptime
+        peer.isOpen = true
+        peer.openedAt = now
+        rates.join(id, at: now)
+        startMedia()
+        media?.requestKeyframe()
+        applyRates()
+        update()
+    }
+
+    /// They left, or the connection broke.
+    private func drop(_ id: LiveProtocol.PeerID) {
+        guard let peer = remove(id) else { return }
+        peer.connection.close()
+        let effects = takeName(of: peer, id)
+        rules.peerGone(id)
+        run(effects)
+    }
+
+    private func close(_ id: LiveProtocol.PeerID, _ reason: LiveProtocol.CloseReason) {
+        guard let peer = remove(id) else { return }
+        let notice: HostNotice? = switch reason {
+        case .kicked: .kicked
+        case .ended: .ended
+        case .replaced: .replaced
+        case .full: .full
+        case .timedOut: nil
+        }
+        let connection = peer.connection
+        guard let notice else { return connection.close() }
+        // Closing at once would overtake the message.
+        if connection.send(notice.json) {
+            queue.asyncAfter(deadline: .now() + 0.3) { connection.close() }
+        } else if reason == .full {
+            // The channel opens a moment after the connection.
+            queue.asyncAfter(deadline: .now() + 0.3) { [queue] in
+                connection.send(notice.json)
+                queue.asyncAfter(deadline: .now() + 0.3) { connection.close() }
+            }
+        } else {
+            connection.close()
+        }
+    }
+
+    private func remove(_ id: LiveProtocol.PeerID) -> Peer? {
+        guard let peer = peers.removeValue(forKey: id) else { return nil }
+        rates.leave(id, at: Self.uptime)
+        applyRates()
+        stopMediaIfUnwatched()
+        return peer
+    }
+
+    private func broadcast(_ notice: HostNotice) {
+        for peer in peers.values { peer.connection.send(notice.json) }
+    }
+
+    // MARK: Media
+
+    private var isWatched: Bool { peers.values.contains(where: \.isOpen) }
+
+    private func startMedia() {
+        guard media == nil, !isEnded else { return }
+        // Its outputs are only taken while it is the current one.
+        let holder = Weak<LiveMedia>()
+        let new = LiveMedia(format: configuration.format) { [weak self] output in
+            guard let self else { return }
+            queue.async {
+                guard let media = self.media, media === holder.value else { return }
+                self.handle(output)
+            }
+        }
+        holder.value = new
+        media = new
+        new.setBitrate(bitrate)
+        source.attach(new)
+    }
+
+    private func stopMediaIfUnwatched() {
+        guard media != nil, !isWatched else { return }
+        lastWatched = Self.uptime
+        queue.asyncAfter(deadline: .now() + Self.lingerTime) { [weak self] in
+            guard let self, media != nil, !isWatched,
+                  Self.uptime - lastWatched >= Self.lingerTime - 0.1 else { return }
+            stopMedia()
+            update()
+        }
+    }
+
+    private var lastWatched = 0.0
+
+    private func stopMedia() {
+        guard let media else { return }
+        source.detach(media)
+        media.stop()
+        self.media = nil
+        // The next one learns it from the engine again.
+        isPaused = false
+    }
+
+    private func handle(_ output: LiveMedia.Output) {
+        switch output {
+        case .picture(let picture): send(picture)
+        case .sound(let packet):
+            // Encoded a moment before the pause: nobody is to hear it any more.
+            guard !isPaused else { return }
+            let now = Self.uptime
+            for peer in peers.values where peer.isOpen && now - peer.openedAt >= Self.soundDelay {
+                peer.connection.send(packet)
+            }
+        case .paused:
+            isPaused = true
+            broadcast(.paused)
+        case .resumed:
+            isPaused = false
+            broadcast(.resumed)
+        case .ended:
+            end()
+        case .failed(let reason):
+            Log.live.error("cannot stream: \(reason, privacy: .public)")
+            stopSharing()
+        }
+    }
+
+    private func send(_ picture: LivePicture) {
+        let now = Self.uptime
+        for peer in peers.values where peer.isOpen {
+            if peer.needsKeyframe, !picture.isKeyframe { continue }
+            switch peer.tier {
+            case .full: break
+            case .half where picture.isDroppable: continue
+            case .half: break
+            case .keyframes:
+                guard picture.isKeyframe,
+                      now - peer.lastKeyframe >= Self.slowKeyframeInterval - 0.5 else { continue }
+            }
+            guard peer.connection.send(picture) else { continue }
+            if picture.isKeyframe {
+                peer.needsKeyframe = false
+                peer.lastKeyframe = now
+            }
+            peer.sent.append((now, picture.data.count))
+            peer.sent.removeAll { now - $0.time > Self.rateWindow }
+        }
+    }
+
+    // MARK: Bitrate
+
+    private static let rateWindow = 0.3
+
+    private func sending(to peer: Peer, at now: Double) -> Double {
+        let bytes = peer.sent.filter { now - $0.time <= Self.rateWindow }.reduce(0) { $0 + $1.bytes }
+        return Double(bytes * 8) / Self.rateWindow
+    }
+
+    private func applyRates() {
+        let now = Self.uptime
+        let target = Int(rates.target)
+        // Small steps are not worth disturbing the encoder for.
+        if abs(target - bitrate) * 50 > bitrate || (target != bitrate && target == configuration.format.bitrate) {
+            bitrate = target
+            media?.setBitrate(target)
+        }
+        for (id, peer) in peers where peer.isOpen {
+            let tier = rates.tier(of: id)
+            guard tier != peer.tier else { continue }
+            // Skipped pictures it now needs; between full and half it has them all.
+            if peer.tier == .keyframes || tier == .keyframes {
+                peer.needsKeyframe = peer.tier == .keyframes
+            }
+            peer.tier = tier
+            peer.tierSince = now
+            if peer.needsKeyframe { media?.requestKeyframe() }
+        }
+        for peer in peers.values where peer.isOpen {
+            let isSlow = peer.tier == .keyframes
+            // Trying more pictures again often fails within seconds. The page says "too slow"
+            // until it has worked for a while, not on and off.
+            guard isSlow != peer.isToldSlow, isSlow || now - peer.tierSince >= Self.slowNoticeTime else { continue }
+            peer.isToldSlow = isSlow
+            peer.connection.send(HostNotice.slow(isSlow).json)
+        }
+    }
+}
+
+private final class Weak<Value: AnyObject>: @unchecked Sendable {
+    /// Set once, before anybody else can read it.
+    weak var value: Value?
+}

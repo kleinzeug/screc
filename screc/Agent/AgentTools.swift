@@ -1,6 +1,11 @@
 import Foundation
 import Synchronization
 
+struct AgentToolResult: Sendable {
+    var json: AgentJSON
+    var jpeg: Data?
+}
+
 /// What the tools do. Runs off the main actor except where the app itself is
 /// asked, so that an alert waiting for the user holds up as little as possible.
 final class AgentTools: Sendable {
@@ -8,9 +13,12 @@ final class AgentTools: Sendable {
     private let store: RecordingStore
     private let control: AgentControl
     let cards: AgentCardCenter
+    let watching: AgentWatching
     let log = AgentEventLog()
     let tickets = AgentTickets()
     let downloads: AgentDownloads
+    private let streams: AgentLiveStreams
+    private let frameNumbers = Mutex(AgentFrameNumbers())
     /// The status as last seen, for when the main actor is busy.
     private let lastStatus: Mutex<AgentJSON>
 
@@ -20,7 +28,9 @@ final class AgentTools: Sendable {
         self.state = state
         self.store = store
         downloads = AgentDownloads(tickets: tickets, port: port)
+        streams = AgentLiveStreams(tickets: tickets, port: port)
         control = AgentControl(state: state)
+        watching = AgentWatching()
         cards = AgentCardCenter(
             exclusion: { [state] in state.ownWindowsExcluded },
             isListening: { [log] in log.isListening($0) }, lastCall: lastCall,
@@ -42,27 +52,32 @@ final class AgentTools: Sendable {
         cards.close()
         log.revokeWaits()
         tickets.revoke()
+        streams.hangUp()
     }
 
     /// Everything the tool has open.
     @MainActor
     func disconnect(_ tool: AgentTool) {
         cards.removeAll(of: tool)
+        watching.disconnected(tool)
         log.revokeWaits(of: tool)
         tickets.revoke(tool)
+        streams.hangUp(on: tool)
     }
 
     func call(_ name: AgentToolInfo.Name, _ arguments: AgentArguments, from tool: AgentTool,
-              progress: @escaping AgentServer.Progress) async throws -> AgentJSON {
+              progress: @escaping AgentServer.Progress) async throws -> AgentToolResult {
         switch name {
-        case .getStatus: await getStatus()
-        case .listTargets: try await onMain { AgentTargets.json() }
-        case .listRecordings: try await listRecordings(arguments, tool)
-        case .waitForEvent: try await waitForEvent(arguments, tool, progress)
-        case .startRecording: try await start(arguments, tool)
-        case .controlRecording: try await control(arguments, tool)
-        case .changeSettings: try await change(arguments)
-        case .showCard: try await showCard(arguments, tool)
+        case .getStatus: .init(json: await getStatus())
+        case .listTargets: .init(json: try await onMain { AgentTargets.json() })
+        case .listRecordings: .init(json: try await listRecordings(arguments, tool))
+        case .waitForEvent: .init(json: try await waitForEvent(arguments, tool, progress))
+        case .getFrame: try await getFrame(arguments, tool)
+        case .openLiveStream: .init(json: try await openLiveStream(arguments, tool))
+        case .startRecording: .init(json: try await start(arguments, tool))
+        case .controlRecording: .init(json: try await control(arguments, tool))
+        case .changeSettings: .init(json: try await change(arguments))
+        case .showCard: .init(json: try await showCard(arguments, tool))
         }
     }
 
@@ -136,6 +151,7 @@ final class AgentTools: Sendable {
     @MainActor
     func record(_ event: RecordingEvent) {
         refreshStatus()
+        if case .finished = event.kind { watching.recordingEnded() }
         var file: RecordingEvent.File?
         var fields: [String: AgentJSON] = [:]
         let type: String
@@ -218,6 +234,140 @@ final class AgentTools: Sendable {
                 created: event.date), for: tool)
         }
         return .object(fields)
+    }
+
+    // MARK: - Pictures
+
+    /// A recording that can be looked at.
+    struct Source: Sendable {
+        var recordingID: String
+        var engine: ScreenRecorderEngine
+    }
+
+    @MainActor
+    private func source() throws -> Source {
+        guard state.phase == .recording, let engine = state.engine, let run = state.run else {
+            throw AgentCallError(code: .notRecording, message: "Nothing is being recorded.",
+                                 status: refreshStatus())
+        }
+        guard !state.isUserPaused, !state.pinnedWindowGone else {
+            throw AgentCallError(code: .paused, message: "The recording is paused, so there is "
+                + "no current picture.", status: refreshStatus())
+        }
+        return Source(recordingID: run.id, engine: engine)
+    }
+
+    /// The menu bar shows who is looking before the picture leaves screc. If it
+    /// cannot, there is no picture.
+    private func getFrame(_ arguments: AgentArguments,
+                          _ tool: AgentTool) async throws -> AgentToolResult {
+        let source = try await onMain {
+            Result {
+                let source = try self.source()
+                self.watching.look(tool)
+                return source
+            }
+        }.get()
+        // Right after the start there is none yet.
+        let deadline = ContinuousClock.now + .seconds(3)
+        while true {
+            if let answer = try await picture(of: source, arguments) { return answer }
+            _ = try await onMain { Result { try self.source() } }.get()
+            guard ContinuousClock.now < deadline else {
+                throw AgentCallError(code: .unavailable, message: "The recording has no picture "
+                    + "yet. Try again in a moment.")
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
+    /// Nil while there is none.
+    private func picture(of source: Source,
+                         _ arguments: AgentArguments) async throws -> AgentToolResult? {
+        let known = arguments.int("after_frame")
+        let number: @Sendable (Int) -> Int = { [self] number in
+            frameNumbers.withLock { $0.number(number, in: source.recordingID) }
+        }
+        guard let (shot, raw) = await AgentCamera.shared.shoot(
+            maxEdge: arguments.int("max_edge") ?? 1568, from: { source.engine.currentFrame() },
+            isKnown: { known != nil && known == number($0) }) else { return nil }
+        let frame = number(raw)
+        switch shot {
+        case .unchanged(let width, let height):
+            return AgentToolResult(json: [
+                "frame": .int(frame), "changed": false, "width": .int(width),
+                "height": .int(height), "message": "The picture has not changed."])
+        case .picture(let image):
+            guard let picture = AgentPicture.make(image, maxBytes: AgentPicture.maxBytes) else {
+                throw AgentCallError(code: .internal, message: "The picture could not be encoded.")
+            }
+            return AgentToolResult(json: ["frame": .int(frame), "changed": true,
+                                          "width": .int(picture.width),
+                                          "height": .int(picture.height)], jpeg: picture.jpeg)
+        }
+    }
+
+    // MARK: - Live stream
+
+    private static let tooManyStreams = "At most \(AgentLiveStreams.maxStreams) streams can be "
+        + "open at once."
+
+    private func openLiveStream(_ arguments: AgentArguments,
+                                _ tool: AgentTool) async throws -> AgentJSON {
+        let recordingID = try await onMain {
+            Result {
+                let source = try self.source()
+                guard self.watching.openStreams(of: tool) < AgentLiveStreams.maxStreams else {
+                    throw AgentCallError(code: .tooManyStreams, message: Self.tooManyStreams)
+                }
+                return source.recordingID
+            }
+        }.get()
+        let (url, expires) = streams.offer(.init(
+            recordingID: recordingID, maxEdge: arguments.int("max_edge") ?? 1280,
+            fps: arguments.int("fps") ?? 10), to: tool)
+        return ["url": .string(url), "format": "mjpeg",
+                "expires_at": .string(expires.formatted(.iso8601)),
+                "example": .string(AgentLiveStreams.example(url))]
+    }
+
+    func live(_ request: AgentHTTPRequest) async -> AgentHTTPResponse {
+        await streams.handle(request, begin: { ticket, live in
+            await Self.onMain(within: .seconds(5)) { self.beginStream(ticket, live) }
+                ?? .failure(.init(status: 503, reason: "screc is waiting for the user to answer "
+                    + "a question on screen."))
+        }, end: { ticket, live in
+            Task { @MainActor in
+                // Nothing to notice any more after these two.
+                let hasGlow = self.state.run?.id == live.recordingID
+                    && !self.tickets.isRevoked(ticket)
+                self.watching.endStream(ticket.tool, hasGlow: hasGlow)
+            }
+        })
+    }
+
+    /// Counts and shows the stream in one go: the same address can be opened
+    /// several times.
+    @MainActor
+    private func beginStream(_ ticket: AgentTickets.Ticket, _ live: AgentTickets.Live)
+        -> Result<ScreenRecorderEngine, AgentHTTPResponse.Refusal> {
+        guard !tickets.isRevoked(ticket), let source = try? source(ofRecording: live.recordingID)
+        else {
+            return .failure(state.run?.id == live.recordingID && state.phase == .recording
+                ? .init(status: 409, reason: "The recording is paused.")
+                : .init(status: 404, reason: "This recording is over."))
+        }
+        guard watching.openStreams(of: ticket.tool) < AgentLiveStreams.maxStreams else {
+            return .failure(.init(status: 429, reason: Self.tooManyStreams))
+        }
+        watching.beginStream(ticket.tool)
+        return .success(source.engine)
+    }
+
+    @MainActor
+    private func source(ofRecording id: String) throws -> Source? {
+        let source = try source()
+        return source.recordingID == id ? source : nil
     }
 
     // MARK: - Files

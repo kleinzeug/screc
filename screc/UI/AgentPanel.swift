@@ -48,12 +48,29 @@ final class AgentPanel: NSPanel {
         allowsKey = false
     }
 
-    override func cancelOperation(_ sender: Any?) { releaseKeyboard() }
+    var onCancel: (() -> Void)?
+
+    override func cancelOperation(_ sender: Any?) { onCancel?() }
+
+    override func keyDown(with event: NSEvent) {
+        // Without a text field nobody turns Esc into `cancelOperation`.
+        if event.keyCode == 53 { onCancel?() } else { super.keyDown(with: event) }
+    }
+}
+
+extension NSView {
+    /// Depth first, in the order of the subviews.
+    fileprivate func firstDescendant<View: NSView>(ofType type: View.Type) -> View? {
+        for view in subviews {
+            if let found = view as? View ?? view.firstDescendant(ofType: type) { return found }
+        }
+        return nil
+    }
 }
 
 /// Without this the first click on a button would only be noticed, because the
 /// panel is not key.
-private final class FirstClickHostingView<Content: View>: NSHostingView<Content> {
+final class FirstClickHostingView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
@@ -72,8 +89,14 @@ final class AgentCardCenter: ObservableObject {
     @Published var drafts: [String: String] = [:]
     var hovered: Set<String> = []
 
-    /// The card whose text field has the keyboard.
-    private var typingIn: String?
+    /// The card that has the keyboard: its text field was clicked, or the user
+    /// came from the menu.
+    @Published private(set) var typingIn: String?
+    /// Questions on screen or behind "2 more".
+    private(set) var questionCount = 0 {
+        didSet { if questionCount != oldValue { onQuestionsChange?() } }
+    }
+    var onQuestionsChange: (() -> Void)?
 
     private var all = AgentCards()
     private var panel: AgentPanel?
@@ -162,7 +185,19 @@ final class AgentCardCenter: ObservableObject {
         panel?.takeKeyboard()
     }
 
-    /// Esc in a text field.
+    /// From the menu: the first question, without the pointer. Its buttons are
+    /// ⌘1 to ⌘3 then.
+    func focusQuestions() {
+        guard let question = cards.first(where: { $0.state == .question }), let panel else { return }
+        startTyping(in: question.id)
+        if let field = panel.contentView?.firstDescendant(ofType: AgentTextField.Field.self) {
+            panel.makeFirstResponder(field)
+        } else {
+            panel.makeFirstResponder(panel.contentView)
+        }
+    }
+
+    /// Esc.
     func stopTyping() {
         replyingTo = nil
         typingIn = nil
@@ -189,11 +224,13 @@ final class AgentCardCenter: ObservableObject {
         // The field may be gone without the user having done anything, and the
         // panel would swallow what they type next.
         if let typingIn, !visible.contains(where: {
-            $0.id == typingIn && ($0.hasTextField || replyingTo == $0.id)
+            $0.id == typingIn && ($0.state == .question || replyingTo == $0.id)
         }) {
             self.typingIn = nil
             panel?.releaseKeyboard()
         }
+
+        questionCount = isShown ? all.open.count { $0.state == .question } : 0
 
         if visible.isEmpty {
             panel?.orderOut(nil)
@@ -224,6 +261,7 @@ final class AgentCardCenter: ObservableObject {
     private func showPanel() {
         if panel == nil {
             let panel = AgentPanel()
+            panel.onCancel = { [weak self] in self?.stopTyping() }
             panel.contentView = FirstClickHostingView(rootView: AgentCardStack(center: self))
             self.panel = panel
             screenObserver = NotificationCenter.default.addObserver(

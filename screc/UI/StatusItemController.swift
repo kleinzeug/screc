@@ -9,6 +9,7 @@ import KeyboardShortcuts
 ///  - while recording the item expands with compact fixed-width live stats
 ///    placed LEFT of the icon (`imageTrailing`): status items grow leftward,
 ///    so the icon — the click target — never moves between start and stop.
+///  - further left, zones with an action of their own (`StatusZones`)
 @MainActor
 final class StatusItemController: NSObject, NSMenuDelegate {
     private let state: AppState
@@ -20,6 +21,37 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     private var altTimer: Timer?
     private var altActive = false
     private var hasAppliedAlt = false
+    /// The zones on screen now, and what assistive tools were told about them.
+    private var zones = StatusZones()
+    private var describedZones: ZoneDescription?
+    private var toolTip: NSView.ToolTipTag?
+    /// Where the mouse went down, by the layout of that moment. Zones can come
+    /// and go before it is released.
+    private var pressed: (zone: StatusZones.Zone, time: TimeInterval)?
+    /// Whose popover was open then.
+    private var wasOpen: StatusZones.Zone?
+    private var pressMonitor: Any?
+
+    private(set) var agentPopover: AgentPopover?
+
+    /// Whose watching and questions the item shows.
+    var agents: AgentController? {
+        didSet {
+            agentPopover = agents.map(AgentPopover.init)
+            agents?.onAttentionChange = { [weak self] in self?.updateAppearance() }
+            updateAppearance()
+        }
+    }
+
+    private(set) var liveItem: LiveItem?
+
+    var live: LiveController? {
+        didSet {
+            liveItem = live.map(LiveItem.init)
+            liveItem?.onChange = { [weak self] in self?.updateAppearance() }
+            updateAppearance()
+        }
+    }
 
     init(state: AppState, permissions: PermissionManager,
          windowManager: WindowManager, store: RecordingStore) {
@@ -35,6 +67,11 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             button.action = #selector(statusItemClicked(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
+        pressMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+                self?.notePress(event)
+                return event
+            }
         state.onChange = { [weak self] in self?.updateAppearance() }
         permissions.onChange = { [weak self] in self?.updateAppearance() }
         updateAppearance()
@@ -42,19 +79,89 @@ final class StatusItemController: NSObject, NSMenuDelegate {
 
     // MARK: - Appearance
 
+    /// Everything the item's appearance depends on.
+    struct Look {
+        var phase = AppState.Phase.idle
+        var stats = RecordingStats()
+        var saveFeedback: AppState.SaveFeedback?
+        var finishingLabel = "saving…"
+        var isPermitted = true
+        /// Only shown while recording.
+        var zones = StatusZones()
+        /// Agents that watch, by name.
+        var watching: [String] = []
+        var questions = 0
+    }
+
+    private var currentLook: Look {
+        #if DEBUG
+        if let debugLook { return debugLook }
+        #endif
+        var zones = StatusZones(agent: agentZone)
+        liveItem?.addZones(to: &zones)
+        return Look(phase: state.phase, stats: state.stats, saveFeedback: state.saveFeedback,
+                    finishingLabel: state.finishingLabel, isPermitted: permissions.granted,
+                    zones: zones,
+                    watching: agents?.watching.map(\.label) ?? [],
+                    questions: agents?.openQuestions ?? 0)
+    }
+
+    /// Watching is the more important thing to know.
+    private var agentZone: StatusZones.Agent? {
+        guard let agents else { return nil }
+        if !agents.watching.isEmpty { return .watching }
+        return agents.openQuestions > 0 ? .question : nil
+    }
+
+    #if DEBUG
+    /// Instead of what screc is doing, for pictures.
+    var debugLook: Look? { didSet { updateAppearance() } }
+    var debugMenuTitles: [String] { buildMenu().items.map(\.title) }
+    var debugButton: NSStatusBarButton? { statusItem.button }
+    var debugZones: (zones: StatusZones, start: CGFloat) {
+        (zones, statusItem.button.map(stripStart) ?? 0)
+    }
+    func debugToolTip(at x: CGFloat) -> String {
+        guard let button = statusItem.button else { return "" }
+        return button.toolTip ?? view(button, stringForToolTip: toolTip ?? 0,
+                                      point: NSPoint(x: x, y: 5), userData: nil)
+    }
+    #endif
+
     private func updateAppearance() {
         guard let button = statusItem.button else { return }
-        switch state.phase {
+        let look = currentLook
+        zones = look.phase == .recording ? look.zones : StatusZones()
+        defer {
+            describeZones(look, on: button)
+            // After the layout: their zones may have moved.
+            agentPopover?.refresh()
+            liveItem?.refreshPopover(at: place(of: .viewers) ?? place(of: .link))
+        }
+        if look.phase != .recording {
+            closePopovers()
+        }
+        switch look.phase {
         case .recording:
             button.image = Icons.recordingStop
             button.imagePosition = .imageTrailing
-            let stats = Self.statsTitle(state.stats)
-            button.attributedTitle = state.saveFeedback.map {
+            let stats = Self.statsTitle(look.stats)
+            let title = look.saveFeedback.map {
                 Self.feedbackTitle($0, width: stats.size().width)
             } ?? stats
-            button.toolTip = "screc — click to stop, ⌥-click to pause/resume, "
-                + "⌥⇧-click to save and continue"
-            button.setAccessibilityLabel(state.stats.isPaused
+            if let strip = zones.title {
+                let whole = NSMutableAttributedString(attributedString: strip)
+                whole.append(title)
+                // Half a point more than usual: in the taller line the text would sink.
+                whole.addAttribute(.baselineOffset, value: 1, range: NSRange(
+                    location: strip.length, length: title.length))
+                button.attributedTitle = whole
+            } else {
+                button.attributedTitle = title
+            }
+            // One tip for the whole item would cover the ones of the zones.
+            button.toolTip = zones.width > 0 ? nil : Self.recordingToolTip
+            button.setAccessibilityLabel(look.stats.isPaused
                 ? "screc, recording paused, click to stop, option-click to resume, "
                     + "option-shift-click to save and continue"
                 : "screc, recording, click to stop, option-click to pause, "
@@ -62,9 +169,9 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         case .finishing:
             button.image = Icons.saving
             button.imagePosition = .imageTrailing
-            button.attributedTitle = Self.smallTitle(state.finishingLabel + " ")
+            button.attributedTitle = Self.smallTitle(look.finishingLabel + " ")
             button.toolTip = "screc — finalizing recording"
-            button.setAccessibilityLabel("screc, \(state.finishingLabel)")
+            button.setAccessibilityLabel("screc, \(look.finishingLabel)")
         case .selecting:
             button.image = Icons.selecting
             button.imagePosition = .imageOnly
@@ -78,17 +185,197 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             button.toolTip = "screc — recording starts shortly, click to cancel"
             button.setAccessibilityLabel("screc, countdown running, click to cancel")
         case .idle:
-            button.image = permissions.granted ? Icons.readyRedDot : Icons.recordNoPermission
+            button.image = look.isPermitted ? Icons.readyRedDot : Icons.recordNoPermission
             button.imagePosition = .imageOnly
             button.attributedTitle = NSAttributedString(string: "")
-            button.toolTip = permissions.granted
+            button.toolTip = look.isPermitted
                 ? "screc — right-click to record \(modeDescription), left-click for the menu"
                 : "screc — screen-recording permission needed"
-            button.setAccessibilityLabel(permissions.granted
+            button.setAccessibilityLabel(look.isPermitted
                 ? "screc, ready to record"
                 : "screc, screen-recording permission needed")
         }
     }
+
+    // MARK: - Zones
+
+    private struct ZoneDescription: Equatable {
+        var zones: StatusZones
+        var width: CGFloat
+        var labels: [String]
+    }
+
+    /// Where the strip of zones begins: with the title, which fills the item up
+    /// to the icon.
+    private func stripStart(in button: NSStatusBarButton) -> CGFloat {
+        button.cell?.titleRect(forBounds: button.bounds).minX ?? 0
+    }
+
+    private func notePress(_ event: NSEvent) {
+        guard let button = statusItem.button, let window = button.window, event.window === window
+        else { return }
+        pressed = (zone(at: event.locationInWindow, in: button), event.timestamp)
+        // Whatever the click does; a second one on the zone only closes it.
+        wasOpen = agentPopover?.isShown == true ? .agent
+            : liveItem?.isPopoverShown == true ? .viewers : nil
+        closePopovers()
+    }
+
+    /// Only the horizontal position counts: the item's window is taller than its
+    /// button, and people throw the pointer against the top of the screen.
+    private func zone(at location: NSPoint, in button: NSStatusBarButton) -> StatusZones.Zone {
+        let x = button.convert(location, from: nil).x
+        // An event without a proper place must not land in the leftmost zone.
+        guard location != .zero, x >= 0, x < button.bounds.maxX else { return .main }
+        return zones.zone(at: x, start: stripStart(in: button))
+    }
+
+    /// The zone of the click that is being handled. Everything that is not
+    /// clearly a click on another zone is one on the main zone, because that
+    /// one has to stop the recording under all circumstances: key presses,
+    /// assistive tools, and events that did not come through the monitor.
+    /// Nil if the zone went away under the pointer: whoever aimed at it did not
+    /// want to stop.
+    private func clickedZone() -> StatusZones.Zone? {
+        defer { pressed = nil }
+        guard let pressed, pressed.zone != .main, let button = statusItem.button,
+              let event = NSApp.currentEvent,
+              event.type == .leftMouseUp || event.type == .rightMouseUp,
+              event.window === button.window, event.timestamp >= pressed.time
+        else { return .main }
+        return zones.strip.contains { $0.zone == pressed.zone } ? pressed.zone : nil
+    }
+
+    /// `isSecondary`: a right click, or the menu action of assistive tools.
+    private func perform(_ zone: StatusZones.Zone, modifiers: NSEvent.ModifierFlags = [],
+                         isSecondary: Bool = false) {
+        let wasOpen = wasOpen
+        self.wasOpen = nil
+        switch zone {
+        case .main:
+            switch RecordingClick.decide(modifiers) {
+            case .stop: state.stopRecording()
+            case .togglePause: state.togglePause()
+            case .saveAndContinue: state.saveAndContinue()
+            }
+        case .agent:
+            guard wasOpen != .agent, let rect = place(of: .agent) else { return closePopovers() }
+            closePopovers()
+            statusItem.button.map { agentPopover?.show(at: rect, of: $0) }
+        case .link where !isSecondary:
+            liveItem?.copyRecordingLink()
+        case .viewers, .link:
+            guard wasOpen != .viewers, let rect = place(of: zone) else { return closePopovers() }
+            closePopovers()
+            statusItem.button.map { liveItem?.showPopover(at: rect, of: $0) }
+        }
+    }
+
+    private func label(of zone: StatusZones.Zone, _ look: Look) -> String {
+        switch zone {
+        case .viewers:
+            var parts: [String] = []
+            if look.zones.viewers > 0 { parts.append("\(look.zones.viewers) watching live") }
+            if look.zones.waiting > 0 {
+                parts.append("\(look.zones.waiting) waiting to be let in")
+            }
+            return parts.joined(separator: ", ")
+        case .link:
+            return switch look.zones.link {
+            case .copied: "Live link copied"
+            case .unreachable:
+                "Copy live link, nobody can join: no relay can be reached, check the internet connection"
+            case .ready, nil: "Copy live link"
+            }
+        case .agent:
+            var parts: [String] = []
+            if !look.watching.isEmpty {
+                parts.append(look.watching.formatted(.list(type: .and))
+                    + (look.watching.count == 1 ? " is watching" : " are watching"))
+            }
+            if look.questions > 0 {
+                parts.append(look.questions == 1 ? "1 agent question"
+                    : "\(look.questions) agent questions")
+            }
+            return parts.joined(separator: ", ")
+        case .main:
+            return look.stats.isPaused ? "Stop recording, paused" : "Stop recording"
+        }
+    }
+
+    /// Tooltips and accessibility, zone by zone. Without zones the item is one
+    /// button, as it has always been.
+    private func describeZones(_ look: Look, on button: NSStatusBarButton) {
+        guard zones.width > 0 else {
+            guard describedZones != nil else { return }
+            describedZones = nil
+            if let toolTip { button.removeToolTip(toolTip) }
+            toolTip = nil
+            button.setAccessibilityChildren(nil)
+            return
+        }
+        button.layoutSubtreeIfNeeded()
+        let all = zones.strip.map(\.zone) + [.main]
+        let description = ZoneDescription(zones: zones, width: button.bounds.width,
+                                          labels: all.map { label(of: $0, look) })
+        button.setAccessibilityLabel((button.accessibilityLabel() ?? "screc")
+            + ", " + description.labels.dropLast().joined(separator: ", "))
+        guard description != describedZones else { return }
+        describedZones = description
+
+        if let toolTip { button.removeToolTip(toolTip) }
+        toolTip = button.addToolTip(button.bounds, owner: self, userData: nil)
+
+        var x: CGFloat = 0
+        let start = stripStart(in: button)
+        var end = start
+        button.setAccessibilityChildren(all.enumerated().map { index, zone in
+            end = zone == .main ? button.bounds.maxX : end + zones.strip[index].width
+            defer { x = end }
+            var menu: (@MainActor () -> Void)?
+            if zone == .link || zone == .viewers {
+                menu = { [weak self] in self?.perform(zone, isSecondary: true) }
+            }
+            return StatusZoneElement(
+                label: description.labels[index],
+                help: zone == .main ? "Stops the recording" : "",
+                frame: NSRect(x: x, y: 0, width: end - x, height: button.bounds.height),
+                parent: button, menu: menu) { [weak self] in self?.perform(zone) }
+        })
+    }
+
+    @objc func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint,
+                    userData: UnsafeMutableRawPointer?) -> String {
+        guard let button = statusItem.button, let labels = describedZones?.labels else { return "" }
+        let zone = zones.zone(at: point.x, start: stripStart(in: button))
+        guard zone != .main, let index = zones.strip.firstIndex(where: { $0.zone == zone }) else {
+            return Self.recordingToolTip
+        }
+        return "screc — " + labels[index]
+            + (zone == .link ? ". Right-click for viewers and more." : "")
+    }
+
+    /// Nil if it is not shown.
+    private func place(of wanted: StatusZones.Zone) -> NSRect? {
+        guard let button = statusItem.button else { return nil }
+        var x = stripStart(in: button)
+        for (zone, width) in zones.strip {
+            if zone == wanted {
+                return NSRect(x: x, y: 0, width: width, height: button.bounds.height)
+            }
+            x += width
+        }
+        return nil
+    }
+
+    private func closePopovers() {
+        agentPopover?.close()
+        liveItem?.closePopover()
+    }
+
+    @objc private func answerAgents() { agents?.focusQuestions() }
+    @objc private func copyPermanentLink() { liveItem?.copyPermanentLink() }
+    @objc private func copyRecordingLink() { liveItem?.copyRecordingLink() }
 
     private var modeDescription: String {
         switch state.defaultMode {
@@ -98,6 +385,9 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         case .pinned: "the pinned window"
         }
     }
+
+    private static let recordingToolTip = "screc — click to stop, ⌥-click to pause/resume, "
+        + "⌥⇧-click to save and continue"
 
     /// Fixed-width stats: every numeric field is padded with figure spaces
     /// (digit-width in the monospaced-digit font), so the item's width never
@@ -257,10 +547,10 @@ final class StatusItemController: NSObject, NSMenuDelegate {
 
     @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
         if state.phase == .recording {
-            switch RecordingClick.decide(NSApp.currentEvent?.modifierFlags ?? []) {
-            case .stop: state.stopRecording()
-            case .togglePause: state.togglePause()
-            case .saveAndContinue: state.saveAndContinue()
+            if let zone = clickedZone() {
+                let event = NSApp.currentEvent
+                perform(zone, modifiers: event?.modifierFlags ?? [],
+                        isSecondary: event?.type == .rightMouseUp)
             }
             return
         }
@@ -317,6 +607,11 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         let menu = NSMenu()
         menu.autoenablesItems = false
 
+        // While recording there is no menu; the agents' zone is the place then.
+        if let questions = agents?.openQuestions, questions > 0 {
+            menu.addItem(item("Agent Questions (\(questions))", action: #selector(answerAgents)))
+            menu.addItem(.separator())
+        }
         switch state.phase {
         case .recording:
             let stop = item("Stop Recording", action: #selector(stopFromMenu))
@@ -337,6 +632,12 @@ final class StatusItemController: NSObject, NSMenuDelegate {
                 : "Save and Continue", action: #selector(saveFromMenu))
             save.setShortcut(for: .saveAndContinue)
             menu.addItem(save)
+            if live?.isEnabled == true {
+                menu.addItem(.separator())
+                menu.addItem(item("Copy Live Link", action: #selector(copyPermanentLink)))
+                menu.addItem(item("Copy Link for This Recording",
+                                  action: #selector(copyRecordingLink)))
+            }
             if let error = state.lastSaveError {
                 let row = item("Last save failed: \(error)", action: nil)
                 row.isEnabled = false
@@ -356,6 +657,12 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             // reuses what the mode last recorded. The checkmark marks the
             // mode the primary click and the status item repeat.
             addModeItems(to: menu)
+            if live?.isEnabled == true {
+                menu.addItem(.separator())
+                let link = item("Copy Live Link", action: #selector(copyPermanentLink))
+                link.toolTip = "The permanent link. Whoever opens it before a recording waits for it."
+                menu.addItem(link)
+            }
         }
 
         store.validate()

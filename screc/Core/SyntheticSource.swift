@@ -15,6 +15,7 @@ final class SyntheticSource: @unchecked Sendable {
 
     private let width: Int, height: Int, fps: Int
     private let tones: [(track: FootageTrack, frequency: Double)]
+    private let frameLimit: Int?
     private let queue: DispatchQueue
     private let onFrame: (CVPixelBuffer, CMTime) -> Void
     private let onAudio: (CMSampleBuffer, FootageTrack) -> Void
@@ -24,14 +25,17 @@ final class SyntheticSource: @unchecked Sendable {
     private var frame = 0
     private var audioPosition = 0
 
+    /// After `frameLimit` frames the picture stands still, which like a real screen
+    /// means that no more arrive. The sound goes on.
     init(width: Int, height: Int, fps: Int,
-         tones: [(FootageTrack, Double)], queue: DispatchQueue,
+         tones: [(FootageTrack, Double)], frameLimit: Int? = nil, queue: DispatchQueue,
          onFrame: @escaping (CVPixelBuffer, CMTime) -> Void,
          onAudio: @escaping (CMSampleBuffer, FootageTrack) -> Void) {
         self.width = width
         self.height = height
         self.fps = fps
         self.tones = tones
+        self.frameLimit = frameLimit
         self.queue = queue
         self.onFrame = onFrame
         self.onAudio = onAudio
@@ -55,7 +59,8 @@ final class SyntheticSource: @unchecked Sendable {
 
     private func tick() {
         let now = CMClockGetTime(CMClockGetHostTimeClock())
-        if let pixels = Self.makeFrame(number: frame, width: width, height: height, pool: &pool) {
+        if frame < frameLimit ?? .max,
+           let pixels = Self.makeFrame(number: frame, width: width, height: height, pool: &pool) {
             onFrame(pixels, now)
         }
         frame += 1
@@ -107,6 +112,18 @@ final class SyntheticSource: @unchecked Sendable {
             }
         }
         return buffer
+    }
+
+    /// Reads the number back, also from a decoded or scaled frame.
+    static func number(in pixels: CVPixelBuffer) -> Int {
+        CVPixelBufferLockBaseAddress(pixels, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pixels, .readOnly) }
+        let width = CVPixelBufferGetWidth(pixels), y = CVPixelBufferGetHeight(pixels) / 12
+        let row = CVPixelBufferGetBaseAddress(pixels)!
+            .advanced(by: y * CVPixelBufferGetBytesPerRow(pixels)).assumingMemoryBound(to: UInt8.self)
+        return (0..<counterBits).reduce(0) { value, bit in
+            value << 1 | (row[(bit * 2 + 1) * width / (counterBits * 2) * 4 + 1] > 127 ? 1 : 0)
+        }
     }
 
     static func makeTone(frequency: Double, position: Int, count: Int, at time: CMTime,

@@ -7,7 +7,7 @@ final class AgentServer: Sendable {
     /// Reports that a call is still being worked on.
     typealias Progress = @Sendable (_ message: String) async throws -> Void
     typealias Call = @Sendable (AgentToolInfo.Name, AgentArguments, AgentTool, @escaping Progress)
-        async throws -> AgentJSON
+        async throws -> AgentToolResult
 
     /// Set by us on the request handed to the SDK, never taken from a client.
     private static let toolHeader = "X-Screc-Tool"
@@ -42,7 +42,7 @@ final class AgentServer: Sendable {
             let arguments = try AgentArguments(arguments.mapValues(agentJSON),
                                                schema: info.inputSchema)
             let steps = StepCounter()
-            return result(try await call(info.name, arguments, tool) { message in
+            return result(of: try await call(info.name, arguments, tool) { message in
                 try await context.reportProgress(await steps.next(), message: message)
             })
         } catch let error as AgentArgumentError {
@@ -84,6 +84,16 @@ final class AgentServer: Sendable {
              inputSchema: sdkValue(info.inputSchema),
              annotations: .init(readOnlyHint: info.isReadOnly,
                                 destructiveHint: info.isDestructive, openWorldHint: false))
+    }
+
+    /// With a picture there is no structured content: a client that prefers that
+    /// would not show the picture to the model.
+    private static func result(of answer: AgentToolResult) -> CallTool.Result {
+        guard let jpeg = answer.jpeg else { return result(answer.json) }
+        return CallTool.Result(content: [
+            .image(jpeg, mimeType: "image/jpeg"),
+            .text(answer.json.text),
+        ])
     }
 
     /// Clients differ in which of the two they show the model.

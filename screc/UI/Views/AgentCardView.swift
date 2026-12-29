@@ -146,10 +146,14 @@ struct AgentCardView: View {
     }
 
     private func buttons(fill: Bool) -> some View {
-        ForEach(card.buttons, id: \.self) { label in
+        ForEach(Array(card.buttons.enumerated()), id: \.element) { index, label in
             Button { center.answer(card.id, button: label) } label: {
                 Text(verbatim: label).lineLimit(1).frame(maxWidth: fill ? .infinity : nil)
             }
+            // Only in the card that has the keyboard; there may be others.
+            .keyboardShortcut(center.typingIn == card.id
+                ? KeyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command) : nil)
+            .help("⌘\(index + 1)")
         }
     }
 
@@ -191,7 +195,7 @@ struct AgentCardView: View {
 
 /// A text field that gives its panel the keyboard when it is clicked, and only
 /// then.
-private struct AgentTextField: NSViewRepresentable {
+struct AgentTextField: NSViewRepresentable {
     @Binding var text: String
     let placeholder: String
     /// The user has just asked for the field, so it may start out active.

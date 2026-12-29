@@ -39,7 +39,7 @@ final class AgentSetupTextTests: XCTestCase {
 
         // Everything in the skill that is written like a tool.
         let known = Set(AgentToolInfo.Name.allCases.map(\.rawValue))
-        let other: Set = ["download_url", "awaiting_user", "card_id"]
+        let other: Set = ["download_url", "awaiting_user", "card_id", "after_frame"]
         let words = skill.matches(of: /`([a-z]+(?:_[a-z]+)+)`/).map { String($0.1) }
         XCTAssertEqual(Set(words).subtracting(known).subtracting(other), [])
         XCTAssertTrue(words.contains("wait_for_event"))

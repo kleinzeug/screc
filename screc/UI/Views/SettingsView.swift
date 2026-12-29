@@ -780,6 +780,7 @@ struct SettingsView: View {
             }
 
             AgentSettingsSection()
+            LiveSettingsSection()
 
             Section("Storage") {
                 Picker("Location", selection: $storageChoice) {
@@ -862,6 +863,10 @@ struct SettingsView: View {
                 """)
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                LabeledContent("Privacy") {
+                    Link("screc.app/privacy", destination: BuildFlavor.privacyURL)
+                }
+                AcknowledgementsButton()
             }
         }
         .formStyle(.grouped)

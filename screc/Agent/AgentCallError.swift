@@ -4,12 +4,14 @@ import Foundation
 struct AgentCallError: Error, Equatable {
     enum Code: String {
         case busy
+        case paused
         case notRecording = "not_recording"
         case unknownRecording = "unknown_recording"
         case targetNotFound = "target_not_found"
         case permissionMissing = "permission_missing"
         case invalidArguments = "invalid_arguments"
         case tooManyWaits = "too_many_waits"
+        case tooManyStreams = "too_many_streams"
         case tooManyCards = "too_many_cards"
         /// A card would be recorded.
         case unavailable

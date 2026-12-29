@@ -237,6 +237,23 @@ final class AgentAccessTests: XCTestCase {
         XCTAssertNil(AgentPairings.bearerToken(nil))
     }
 
+    /// A stream can stay open longer than its address is good for.
+    func testDisconnectingAlsoReachesWhatHasRunOut() {
+        let tickets = AgentTickets()
+        let long = Date(timeIntervalSinceNow: -7200)
+        let live = AgentTickets.Target.live(.init(recordingID: "r", maxEdge: 1280, fps: 10))
+        let codex = tickets.issue(live, to: .codex, now: long)
+        let claude = tickets.issue(live, to: .claudeCode, now: long)
+        XCTAssertNil(tickets.ticket(codex.id))
+        // Clears away what has run out, which is not the same as taking it back.
+        _ = tickets.issue(live, to: .codex)
+        XCTAssertFalse(tickets.isRevoked(codex))
+        tickets.revoke(.codex)
+        XCTAssertTrue(tickets.isRevoked(codex))
+        XCTAssertFalse(tickets.isRevoked(claude))
+        XCTAssertFalse(tickets.isRevoked(tickets.issue(live, to: .codex)))
+    }
+
     func testTicketsExpireAndCanBeRevoked() {
         let tickets = AgentTickets()
         let now = Date(timeIntervalSince1970: 1000)

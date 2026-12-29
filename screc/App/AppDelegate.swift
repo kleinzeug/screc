@@ -64,6 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var countdownController: CountdownController!
     private var inputOverlayController: InputOverlayController!
     private var agents: AgentController!
+    private var live: LiveController!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -88,8 +89,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         inputOverlayController = InputOverlayController()
         state.inputOverlay = inputOverlayController
         agents = AgentController(state: state, store: store)
+        live = LiveController(state: state)
         windowManager = WindowManager(state: state, permissions: permissions, store: store,
-                                      agents: agents)
+                                      agents: agents, live: live)
         statusItemController = StatusItemController(
             state: state,
             permissions: permissions,
@@ -97,7 +99,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             store: store
         )
 
+        statusItemController.agents = agents
+        statusItemController.live = live
+        #if DEBUG
+        agents.debugStatusItem = statusItemController
+        #endif
         agents.applySetting()
+        #if DEBUG
+        LiveDebug.start(live, state: state)
+        #endif
 
         UNUserNotificationCenter.current().delegate = self
         registerShortcuts()

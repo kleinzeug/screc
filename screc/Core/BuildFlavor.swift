@@ -10,6 +10,7 @@ enum BuildFlavor {
     /// (docs/APPSTORE.md §6).
     static let appStoreURL = URL(string: "https://apps.apple.com/app/screc")!
     static let siteURL = URL(string: "https://screc.app")!
+    static let privacyURL = URL(string: "https://screc.app/privacy")!
     static let repositoryURL = URL(string: "https://github.com/kleinzeug/screc")!
     static let coffeeURL = URL(string: "https://www.buymeacoffee.com/holzschneider")!
 

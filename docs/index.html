@@ -1,3 +1,5 @@
+<!doctype html>
+<html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>screc — click the dot, send the clip</title>
@@ -329,7 +331,7 @@
       <div>
         <h1>Click the dot<span class="dot">.</span><br>Send the clip<span class="dot">.</span></h1>
         <p class="lede"><span class="wm">screc</span> is a tiny native macOS menu-bar recorder that turns any window, region, or screen into a <strong>small, share-ready MP4 or GIF</strong> — the instant you hit stop. No export step. No ffmpeg. No subscription.</p>
-        <div class="statpill mono" aria-label="live recording statistics">
+        <div class="statpill mono" role="group" aria-label="live recording statistics">
           <span class="stopsq"></span>
           <span id="tick">0:00 · 0.0 MB · 30 fps</span>
         </div>
@@ -420,7 +422,29 @@
 
 <section>
   <div class="wrap">
-    <span class="tc">00:03 · The numbers</span>
+    <span class="tc">00:03 · While it records</span>
+    <h2>Keep it, show it, hand it over.</h2>
+    <p class="sub">Coming with the next release, and in the source today. Live streaming and AI agents are off until you switch them on.</p>
+    <div class="grid">
+      <div class="card">
+        <h3>Keep only the last minutes</h3>
+        <p>Leave a recording running and keep just the last 30 seconds to 120 minutes. <span class="kbd">⌥⇧</span>-click saves them as a clip, and the recording goes on without a gap.</p>
+      </div>
+      <div class="card">
+        <h3>Let people watch live</h3>
+        <p>Send a link, and they see and hear the recording in their browser — no app, no account. Picture and sound go from your Mac straight to them, encrypted. You see who is watching and can end it at any moment.</p>
+      </div>
+      <div class="card">
+        <h3>Work with your AI agent</h3>
+        <p>Connect Claude Code or Codex with one paste. It can start a recording, look at what is being recorded, wait until you stop, and take the file from there. What it reads goes to its provider.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <span class="tc">00:04 · The numbers</span>
     <h2>Small files, zero ceremony.</h2>
     <div class="numbers">
       <div class="num"><div class="v">~9 <em>MB</em>/min</div><div class="k">1280 px · 30 fps · default preset</div></div>
@@ -433,7 +457,7 @@
 
 <section id="soon">
   <div class="wrap">
-    <span class="tc">00:04 · Good to know</span>
+    <span class="tc">00:05 · Good to know</span>
     <h2>Honest answers.</h2>
     <div class="faq">
       <details>
@@ -443,6 +467,10 @@
       <details>
         <summary>What does it need from macOS?</summary>
         <p>macOS 15 (Sequoia) or later, and the one-time Screen Recording permission — macOS requires an app relaunch after granting it, which <span class="wm">screc</span> walks you through. macOS also re-confirms that consent periodically for every screen recorder; the recurring prompt is the OS, not <span class="wm">screc</span>. No accessibility access, no kernel extensions, no launch daemons.</p>
+      </details>
+      <details>
+        <summary>Does anything leave my Mac?</summary>
+        <p>Not unless you want it to. As it comes, <span class="wm">screc</span> makes no network connections, and nobody receives statistics or crash reports, ever. Live streaming connects to the people you let in, with the help of public servers that see your internet address but not your screen. AI agents read what you allow and pass it on to their provider. <a href="/privacy">The privacy page</a> says exactly who sees what.</p>
       </details>
       <details>
         <summary>Which formats come out?</summary>

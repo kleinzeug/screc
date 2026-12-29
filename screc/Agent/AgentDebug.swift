@@ -63,8 +63,10 @@ extension AgentController {
                 // Connects while the window is open, to see whether that counts
                 // as a change.
                 return png(SettingsView(permissions: PermissionManager(), onClose: {})
-                    .environmentObject(self), size: CGSize(width: 520, height: 600), isDark: isDark) {
-                        _ = self.connect(.codex)
+                    .environmentObject(self).environmentObject(debugStatusItem!.live!),
+                           size: CGSize(width: 520, height: Double(value("h") ?? "") ?? 600), isDark: isDark,
+                           scroll: Double(value("scroll") ?? "")) {
+                        if value("scroll") == nil { _ = self.connect(.codex) }
                     }
             }
             let size = CGSize(width: 520, height: Double(value("h") ?? "") ?? 420)
@@ -82,6 +84,23 @@ extension AgentController {
                 picture = png(view, size: size, isDark: isDark)
             }
             return picture ?? .text(500, "no picture")
+        case "render-popover":
+            return png(AgentPopoverContent(
+                tools: AgentTool.allCases, watching: [.claudeCode], questions: 2,
+                disconnect: { _ in }, answer: {}), size: CGSize(width: 300, height: 130),
+                isDark: value("dark") != nil)
+        case "render-item":
+            return renderItem(value, isDark: value("dark") != nil)
+        case "render-viewers": return renderViewers(value, isDark: value("dark") != nil)
+        case "render-live": return renderLive(value, isDark: value("dark") != nil)
+        case "live": return liveCommand(value)
+        case "item": return .text(200, itemState().text)
+        case "click-item": return clickItem(value)
+        case "press-item": return pressItem(Int(value("index") ?? "") ?? 0,
+                                              isMenu: value("menu") != nil)
+        case "focus":
+            if let id = value("card_id") { tools?.cards.startTyping(in: id) } else { focusQuestions() }
+        case "choose": return chooseFromItem(value)
         case "expire-tickets": tools?.tickets.expireAll()
         case "history":
             return .text(200, AgentJSON.array(SettingsHistory.entries().map(AgentStatus.settings)).text)
@@ -95,6 +114,8 @@ extension AgentController {
         case "counters":
             return .text(200, AgentJSON.object([
                 "waits": .int(tools?.log.openWaits ?? 0),
+                "most_buffers_held": .int(AgentCamera.held.withLock { $0.most }),
+                "encoders": .int(AgentLiveSession.open.withLock { $0 }),
                 "connections": .int(listener?.openConnections ?? 0),
             ]).text)
         default:
@@ -126,7 +147,7 @@ extension AgentController {
     }
 
     /// A picture of a view, without showing it.
-    func png(_ view: some View, size: CGSize, isDark: Bool,
+    func png(_ view: some View, size: CGSize, isDark: Bool, scroll: Double? = nil,
              whileOpen action: () -> Void = {}) -> AgentHTTPResponse {
         let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height,
                                                       alignment: .top)
@@ -138,6 +159,7 @@ extension AgentController {
         window.contentView = host
         host.layoutSubtreeIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        if let scroll { Self.scroll(host, to: scroll) }
         action()
         RunLoop.main.run(until: Date().addingTimeInterval(0.3))
         guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
@@ -146,6 +168,17 @@ extension AgentController {
         host.cacheDisplay(in: host.bounds, to: bitmap)
         return .init(status: 200, headers: ["Content-Type": "image/png"],
                      body: .data(bitmap.representation(using: .png, properties: [:]) ?? Data()))
+    }
+
+    private static func scroll(_ view: NSView, to y: Double) {
+        func find(_ view: NSView) -> NSScrollView? {
+            (view as? NSScrollView) ?? view.subviews.lazy.compactMap(find).first
+        }
+        guard let scroll = find(view) else { return }
+        let end = (scroll.documentView?.frame.height ?? 0) - scroll.contentView.bounds.height
+            + scroll.contentInsets.bottom
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: min(y, end)))
+        scroll.reflectScrolledClipView(scroll.contentView)
     }
 
     private static func block(for seconds: Double) { Thread.sleep(forTimeInterval: seconds) }

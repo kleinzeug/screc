@@ -48,6 +48,36 @@ the fact — Xcode's plist-processing step can run after script phases and
 would discard the edit, which for a store build means a wrong
 `CFBundleVersion` and a rejected upload.
 
+### A release with live streaming or AI agents
+
+The website and the app depend on each other, so the order matters. Pushing `main`
+publishes everything in `docs/` at once: the privacy page and the viewer page always
+go live together.
+
+1. **Check first**, with the screen on and unlocked:
+   - `tools/exclusion-check.swift` (how to run it is at the top of the file) prints
+     `PASS` for all four modes. This is still open. Until it does, nothing may
+     claim that agents' cards are never recorded; the texts say "designed to be left
+     out". The app's own words (`AgentToolCatalog`, `agent-skill.md`) say "never
+     recorded" and have to be true or changed by then.
+   - A real recording streamed to a second machine in another network, and to Safari
+     and an iPhone. The tests cover Chrome and Firefox on one Mac.
+   - `tools/live-e2e/run.mjs`, suites `core`, `page` and `app`, and `tools/agent-smoke.py`.
+2. **Set the date** on `docs/privacy/index.html` to the day it is published, and have the
+   developer approve its text.
+3. **Push `main`: privacy page and viewer page, before the app.** The permanent link
+   in a new app points to `screc.app/live`, and the store's privacy link to a page that
+   must already describe the new features. Never the other way round: an app without
+   the page shows its users a dead link. Then open `https://screc.app/privacy/` and
+   `https://screc.app/live/` (without a link it says "This link is incomplete").
+4. **Relays:** new ones go into `docs/live/relays.js` and the page's policy, and online,
+   before an app that uses them ships. Never remove or reorder one.
+5. **Then the app**, with the points in [APPSTORE.md](APPSTORE.md) §3 (privacy label,
+   encryption) settled, and its new description and review notes.
+
+If something is wrong with the page later, it can be corrected with a push. It must go on
+working with every app version already sold.
+
 ## Developer ID builds (internal / test builds only)
 
 `tools/release.sh` still produces a signed, notarized, stapled zip — useful

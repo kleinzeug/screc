@@ -240,7 +240,7 @@ throwaway key made per connection. Sixteen relays were measured with random cont
   to 300 s by default and refuse ones older than 60 s
   ([config](https://github.com/hoytech/strfry/blob/master/strfry.conf)). So replies
   must be replay-safe, and a **wrong clock** breaks signaling. On an `OK false`
-  mentioning time, take the offset from the relay's HTTP `Date` header (app) or from
+  mentioning time, take the offset for this relay from the relay's HTTP `Date` header (app) or from
   a same-origin request (page) and retry once.
 - Subscriptions use `limit: 0`; duplicates are dropped by event id.
 - Pacing per relay: burst 4, then 1 event/s. Signaling is not trickled: each side
@@ -303,27 +303,38 @@ leaked link does not decrypt past streams.
 ### Messages
 | Direction | `t` | Fields |
 |---|---|---|
-| → Mac | `hello` | `sid` (16 random bytes), `name` ≤ 40, `v` |
+| → Mac | `hello` | `sid` (16 random bytes), `name` ≤ 40, `v`, `hn?` (the last proof from the Mac) |
 | → Mac | `answer` | `sid`, `hn`, `sdp` |
-| → visitor | `wait`, `full`, `denied`, `slowdown` | `sid` |
+| → visitor | `prove`, `wait` | `sid`, `hn` (a proof for the next `hello`) |
+| → visitor | `full`, `denied`, `slowdown` | `sid` |
 | → visitor | `offer` | `sid`, `hn` (16 random bytes), `sdp`, `ice?` |
 | → `all` | `live` | none; outer layer only, a hint that is never trusted |
 
 - The Mac offers. Everything after connecting (paused, resumed, ended, kicked, name
   change, viewer count, statistics) goes over the data channel, not over relays.
-- **Replay:** no clocks. The visitor accepts only messages with its current `sid`; the
-  Mac accepts an `answer` only once and only for the `hn` it just issued. A replayed
-  `hello` at most makes the Mac answer the true key's owner; a `sid` that
-  has ended is remembered (1000) and not revived.
+- **Replay:** the visitor accepts only messages with its current `sid`; the Mac accepts an
+  `answer` only once and only for the `hn` it just issued. **A `hello` alone proves nothing**:
+  whoever has the link can store those of others and send them again, also during a later
+  recording. So it changes nothing anybody can see. A visitor who may enter gets an offer
+  next to the connection they have, which ends only when the new one is connected. One who has
+  to ask first gets `prove` and says `hello` again with its `hn`; only then the user is asked.
+- **Proof:** the time and an HMAC over time, link, key and `sid`, made with a key that lives as
+  long as the recording. Good for 150 s, nothing to remember. Of two sessions of a waiting
+  visitor the one with the later proof counts.
 - **Finding each other:** the page subscribes first, then sends `hello`; it repeats on
   `live`, when its tab becomes visible, and every 60 s (jittered). The Mac sends `live`
   when recording starts. So a page opened early starts by itself.
 - **Repeats and reconnects:** the same `sid` again makes the Mac resend its current reply
   (`wait`, `offer`, …), never create a second peer, so a lost message heals itself. A new `sid`
-  from a known key (reload, or `reconnecting` after ICE failed) replaces that key's old peer and
-  does not count twice against the limit. A peer not connected 30 s after its `offer` is
-  closed and frees its place.
-- **Limits:** one `hello` per key per 3 s; 20 waiting visitors, further ones get `full`;
+  from a known key (reload, or `reconnecting` after ICE failed) replaces that key's old peer
+  once it is connected, and does not count twice against the limit. An offer is void after 15 s
+  without an answer, or 20 s after it without a connection.
+- **Places:** only viewers the menu bar shows take one. Connections being made are limited
+  separately, to 10 per link and 3 per visitor; after that a proof is needed and the oldest
+  makes room. If the last place is taken meanwhile, the page is told `full`.
+- **Shown first, then served:** no picture and no sound before the viewer is in the status the
+  menu bar gets. The tracks are usable earlier, once DTLS is done, and a changed client could stop there.
+- **Limits:** one `hello` per key and `sid` per 3 s; one new name per second and 20 messages per second and viewer on the data channel; 20 waiting visitors, further ones get `full`;
   names stripped of control and direction characters; messages over 32 KB dropped.
 - **No address before approval:** the Mac's addresses are only in `offer`.
 
@@ -415,8 +426,8 @@ another network or asking the host to add a TURN server) / `browser not supporte
 |---|---|---|
 | Relay operator | See both sides' IP addresses and that they exchange messages; recognise them as screc users (browsers send `Origin: https://screc.app`, and the event kind is distinctive); times and sizes; follow a permanent link over time by its topic; drop or delay messages | Read names, addresses inside messages or media; impersonate anyone; learn the link |
 | Anyone else subscribed to a relay | See random-looking topics, times and sizes of all screc events | See IP addresses, or anything above |
-| Holder of a permanent link | Ask for approval, see that something is being recorded (a `wait` answer), flood up to the limits | Watch, learn the Mac's address, impersonate the Mac or another visitor, read their messages |
-| Holder of a per-recording link | Watch until it ends or they are kicked; pass the link on | Come back unapproved once anyone has been kicked |
+| Holder of a permanent link | Ask for approval, see that something is being recorded (a `prove` answer), flood up to the limits, send other visitors' messages again | Watch, learn the Mac's address, impersonate the Mac or another visitor, read their messages, disconnect anybody or change a name by replaying |
+| Holder of a per-recording link | Watch until it ends or they are kicked; pass the link on; with many keys, slow down others who are connecting | Come back unapproved once anyone has been kicked, also not with a second browser that is not watching at that moment; watch without being shown; take places without being shown |
 | Allowed viewer | Record what they see; learn the Mac's IP; learn TURN credentials if shared | See other viewers' names or addresses |
 | STUN / TURN operator | See IP addresses; TURN also sees encrypted traffic | Decrypt media |
 | Whoever controls screc.app (GitHub, DNS, repo access) | Serve a changed page that steals keys from the links opened on it | Decrypt streams opened before |
@@ -792,4 +803,457 @@ spike waited for completion only, and an unreachable TURN server then stalled th
 
 # Implementation log
 
-(to be filled in by the implementing session)
+2026-12-29, first session: L0 to L2, before the ring buffer work was merged.
+
+## L0
+Done. Checks, on macOS 27.2.1 with Xcode 27.3:
+- T: 33 tests pass, no warnings in our files.
+- Clean clone: builds universal in 77 s, `lipo` shows `x86_64 arm64`, `codesign --verify` passes.
+- `tools/vendor-rtc.sh` into an empty folder gives the committed package byte for byte. After a build,
+  `diff` needs `-x .swiftpm`, an empty folder Xcode creates.
+- Extra: `LiveHarness selftest` connects the shim to a second peer in the same process on 127.0.0.1
+  (ICE, DTLS, SRTP, data channel, keyframe request, 20 connections in a row). Passes in Debug, and in
+  Release on arm64 and on x86_64 under Rosetta.
+- Not checked: CI itself (Xcode 16.4), since nothing was pushed.
+
+Choices:
+- `Vendor/` holds upstream files only and is rebuilt by the script; `Package.swift` and `Sources/` are
+  ours. Of the upstream trees only C/C++ files and licences are copied, without tests and benchmarks.
+- Swift sees libsecp256k1 only through `shim.h` as well. The peer that answers in the self-test is a
+  separate product, `ScrecRTCLoopback`, that only the harness links.
+- Vendored targets are compiled with `-w`, so that T can show warnings of our own.
+- The linker keeps the package in the app although nothing uses it yet: about 4.7 MB (arm64), stripped.
+- The shim has what the self-test needs. Its own sender reports, send-time extension, REMB, loss, TURN and
+  the test bottleneck come with L5.
+- `build-tests/`, the folder check T builds in, is now ignored by git.
+
+## L1
+Done. Checks:
+- T: 50 tests pass (17 new), no warnings in our files.
+- `node tools/live-e2e/vectors.mjs`: 89 of 89 checks pass, among them the RFC 9180 vector sealed and
+  opened, all 19 BIP-340 vectors, and Swift's link, envelopes, hint and event.
+- The Swift tests read the same things made by the page's code. CryptoKit cannot be given an ephemeral
+  key, so Swift only opens the RFC vector, and signs only the BIP-340 rows with 32-byte messages.
+- Rejected on both sides: wrong topic, wrong sender, flipped bit, truncated link, unknown version. The
+  tests also re-seal tampered contents with a correct outer layer, so that the inner layer is really tested.
+- Relay tables match (Swift test and `vectors.mjs`).
+
+Choices:
+- Relay `n` is the bit of value `1 << n` in the bitmap.
+- Padding is spaces after the JSON. Base64url is decoded strictly, so a link has one spelling.
+- A retired relay stays in the table with `current: false` and is used only when a link names it.
+- The visitor's four-character code is `K("code", V)`: the low 5 bits of the first 4 bytes, in an alphabet
+  without 0/O and 1/I. That is 20 bits, enough to tell people apart but not a security boundary.
+- Incoming events are dropped unless their id is the hash of their contents, so that a relay cannot use a
+  forged copy to make us discard the real one as a duplicate. Their signatures are not checked.
+- The fixture is written by `vectors.mjs --build` from the official files and `LiveHarness vectors`.
+
+## L2
+Done. T: 90 tests pass (40 new), no warnings in our files. Every case in the list of checks has a test.
+The controller against the link model, with the slowdown lasting 5 to 20 s in steps of 0.5 s, for a link of
+exactly 4 Mbit/s and again for one of 6 Mbit/s (same figures):
+
+| | Required | Measured, worst of 31 |
+|---|---|---|
+| 4 → 1.5 Mbit/s: target ≤ 1.6 M | 2 s | 0.7 s |
+| Back to 4 Mbit/s: target ≥ 3.8 M | 20 s | 16.0 s (best 8.5 s) |
+| A viewer with 0.3, 0.5, 0.8, 1.2 or 1.5 Mbit/s joins two fast ones, first 120 s | others unaffected | target stays at 4 M; left behind after 3.8 s |
+| Link slows to 1 Mbit/s while the screen is still, then things move | none given | target below 1.1 M after 3.6 s |
+
+These figures are from a model written for the test. How real browsers and networks behave is still open.
+
+Differences from the design, all in the controller:
+- A REMB fall counts only if the new value is **below what is being sent**. Otherwise a still screen, or a
+  target lowered for somebody else, looked like congestion. The session therefore passes in the video bitrate
+  sent to that viewer over the last 0.3 s.
+- REMB that **stays** below 90 % of what is sent for 1.5 s without climbing counts as well, and at most halves
+  the limit each time. A link that is too slow from the start never shows a fall.
+- Falls are measured from the highest value since the last fall, so that a slide in small steps counts.
+- "Near the last ceiling" is 0.9 to 1.15 times the ceiling.
+- For its first 5 s a new viewer does not lower the shared target, unless nobody has been there longer. It
+  takes about 4 s to tell that a link is too slow; without this, each slow newcomer cost everyone a moment
+  at half the bitrate. A viewer coming back to tier 1 is treated the same.
+- A viewer left behind goes from tier 2 to 3 if it is still congested 2 s later. Coming back to tier 1 it
+  starts at the shared target, so that trying again lowers nobody's quality.
+
+Choices in the protocol:
+- Deny lasts for the recording, like a kick; otherwise the visitor could ask again at once.
+- Only a kick on the per-recording link makes that link ask for approval. Whoever had been connected on it may
+  still reload.
+- An approval given while the stream is full is kept: `full` now, let in at the next `hello`.
+- Resetting the permanent link disconnects its viewers. Removing a remembered visitor does not; they have to
+  ask at their next `hello`.
+- Waiting visitors who send no `hello` for 150 s are dropped, so that closed tabs do not fill the 20 places.
+- Replies other than offers are limited to a burst of 20, then one per second. Beyond that they are dropped
+  silently, and the page's next `hello` gets one.
+- Messages have their own file, `LiveMessages.swift`.
+
+For L4 and L5: tier 2 may rarely help. A viewer is left behind below 40 % of the median, while the model
+assumes that every other frame still needs 60 % of the bitrate. When the encoder uses its full target, such a
+viewer cannot keep up in tier 2 either and alternates between tiers 2 and 3. Measure the real share of the
+base layer in L4, then choose the thresholds.
+
+For L9: after Stop Sharing, visitors still waiting are not told anything, since no reply is sent once the
+links are closed. The page needs to fall back to "not live yet" when its repeated `hello` stays unanswered.
+
+In `project.yml` the test sources of this feature are listed before the others, so that merging that branch
+does not conflict.
+
+2026-12-29, second session: L3 to L5, with the ring buffer work merged.
+
+## L3
+Done, for both features: `CaptureTap`, `attach`, `detach`, `currentFrame()`, `syntheticFrameLimit`. T: 138 tests
+pass (7 new), no new warnings. `LiveHarness tap <folder>` records the synthetic screen with the real engine
+(1280×720, 30 fps, both audio tracks). All its checks pass:
+
+| Check | Result |
+|---|---|
+| Two taps see every number once, times strictly increase | 153 frames each, identical; the one repeat is the picture sent on resuming |
+| Nothing captured in a pause, picture or sound | none |
+| Attached while running, moving source | 28.9 ms, most of it waiting for the test source, which draws on the same queue |
+| Attached while paused | nothing before the resume, then 0.5 ms |
+| Frozen source: attached / after pause and resume | 0.2 ms / 0.4 ms; `currentFrame()` keeps its number |
+| Click on a still screen | number rises 30 → 42 → 43; drawn for the taps, then gone |
+| Recording with and without taps | 150 and 150 frames; 1800 and 1800 over 60 s with one tap blocked for 0.5 s per frame; no number missing |
+| `ffprobe`, `ffmpeg` | start 0, times unique, AAC present, no decode errors, also across a pause |
+
+Choices:
+- What taps see is decided in `CaptureTaps`, a value of its own that the unit tests cover. The engine only
+  reports to it, in the ingest, heartbeat, pause, resume and stop paths. Nothing flows back into the recording.
+- A repeat stamped "now" can overtake a frame captured a moment earlier. That frame is moved 1/90000 s behind the
+  repeat instead of being dropped, because it may be the last one for a long time.
+- A frame from just before a pause that arrives after it is recorded as before; taps get it on resuming.
+- Attaching during a pause calls `paused()` at once, after the end `ended()`.
+- The comparison stops the source after a fixed number of frames. By wall clock the counts differed by up to 2
+  because the source's timer ran late, with and without taps.
+- `ffmpeg` needs `-fps_mode passthrough`: otherwise it rounds times to whole frame intervals and complains about
+  two frames the timer put close together.
+
+**Existing bug confirmed, not fixed:** as suspected in the agent plan, a recording repeats a click that is long
+over. With the mouse button held while the screen stops changing, the footage ends with the ring still drawn
+(`stale-click.mp4`). Setting `lastFrame = fresh` in the heartbeat's overlay branch would fix it. Left alone because
+this milestone must not change recordings. Taps and `currentFrame()` are not affected.
+*Fixed since, see “Two bugs before L7”.*
+
+The harness lists the engine's sources one by one. When the agent branch is merged, `CaptureAnchorWindow.swift`,
+which its engine uses, has to be added there.
+
+## L4
+Done. T: 148 tests pass (10 new); the one warning, in `ClipJoiner.swift`, is older and fixed on the agent branch.
+`LiveHarness media <folder>` encodes the synthetic screen in real time and has ffprobe and ffmpeg inspect the files.
+
+| Check | Result |
+|---|---|
+| Profile | Constrained Baseline, `has_b_frames` 0, no B pictures |
+| Decoding, whole stream and without the enhancement layer | clean; as many pictures out as in, numbers in order |
+| Rate over 10 s, 1280×720 at 30 fps, a tenth of the usual noise | 3969 kbit/s for 4000, 993 for 1000, no frame dropped |
+| Same with the full noise band | 3678 kbit/s for 4000. For 1000 only 848 and 850 in two runs, on the edge of 15 %: at 5 fps, since single frames of pure noise do not get smaller. Not a check any more |
+| Keyframe on request at 300 kbit/s with noise | after 0 or 1 frames, 8 times |
+| 40 keyframe requests in 2 s | 5 keyframes, the closest 512 ms apart |
+| Still screen | one small picture a second, keyframe on request after 2 ms, nothing while paused |
+| 5120×2880 in | 4096×2304 out; the encoder scales by itself |
+| Mixer | both tones start at the right sample (tolerance ±5 ms) and at the right level, gaps are exactly silent |
+| Opus | a tone is heard within 5 ms of its capture time |
+
+**Base layer.** Its real share is 42 % to 51 % of the bitrate (scrolling text and noise, 1 and 4 Mbit/s).
+`BaseLayerBitRateFraction` hardly changes that: asked for 40, 60 and 80 % the encoder gave 32–49, 38–51 and 42–50 %,
+so it is not set. The L2 suspicion holds: below 40 % of the median, half the frames usually do not fit either.
+- The 40 % stay, being the documented assumption. New: a viewer left behind gets every other frame only if their
+  limit is at least half the shared target, otherwise keyframes at once. Both have a test.
+- In practice tier 2 is therefore rare: it needs a third viewer who keeps the shared target below 80 % of the
+  median. It also serves as the step for trying again after 10 s in tier 3.
+
+Choices:
+- While two frames are being encoded the newest one waits, replaced by any that follow, instead of being dropped.
+  Otherwise the last change before the screen falls still could be missing for a second.
+- A dropped newest frame is repeated after 0.1 s instead of with the next idle repeat.
+- Up to two capture buffers are inside the encoder for some milliseconds, besides the newest one, which the engine
+  holds anyway.
+- Opus sounds 312 samples (6.5 ms) late in any decoder; the packet positions account for it.
+- Audio buffers up to 4 ms off the end of the previous one are joined to it, or rounded times would click.
+
+## L5
+Done. T: 155 tests pass (7 new), and the app builds
+universal in Release. `node tools/live-e2e/run.mjs --suite core` passed twice in full: `LiveHarness host` records with
+the real engine and streams with the real session, headless Chrome Canary watches, all on 127.0.0.1.
+
+| Check | Result |
+|---|---|
+| Picture after opening the page | 0.7 s; frame numbers advance, 1280×720, no loss, no freeze |
+| STUN and TURN that never answer | 2.5 s |
+| Tones | 439.5 and 999 Hz (analyser steps of 2.9 Hz), microphone 6.3 dB below as set |
+| Sound against picture, Realtime | **on the limit of 150 ms:** sound is 133 to 153 ms late in the first two seconds, 60 to 80 ms after ten. With every beep counted, one of the last four runs had a single beep at 153 ms and failed |
+| Still picture: first viewer, second viewer, after pause and resume | 0.5 s, 0.5 s, 0.2 s with a new keyframe |
+| Paused | not one packet; who joins then is told so, and sees the picture on resuming |
+| Three quick reloads | one viewer, same code, never counted twice |
+| Three viewers | all keep moving, one tap |
+| One relay down, the other slow and sending everything three times | 1.0 s, one offer, one viewer; the lost relay is found again |
+| All events replayed, also under new ids, also after the viewer left | nothing happens |
+| Clock 10 min fast or slow, relay refusing events off by over 60 s | 0.5 and 0.8 s, one refusal each |
+| Wrong certificate in the answer | never connects, nothing captured |
+| 4 → 1.5 Mbit/s live | target ≤ 1.6 M after 1.5 s; it then moves between 1.1 and 1.6 M. 4 to 7 short freezes while the queue drains |
+| Back to 4 Mbit/s | ≥ 3.8 M after 14.4 to 19.5 s in five runs, no freeze. The slowest is close to the 20 s allowed |
+| 5 % of packets lost | 239 of 240 frame numbers in 8 s, 0 or 1 packet missing for good |
+| Last viewer gone | no encoder and no tap after 6 s |
+| 5, 15, 25 viewers come and gone | threads 27, 26, 27; heap 4.2, 4.3, 4.4 MB; footprint 31.4, 31.1, 31.5 MB |
+| Public relays, once (primal, nos.lol; about 8 events, going by 4 per relay on the mock) | picture after 0.8 s |
+
+Not checked: `leaks`, because developer mode is off on this Mac and running it could raise a dialog. Thread count,
+heap and footprint stand in for it. The slow link with the
+full noise band did not pass: one to five pictures a second, and no recovery in time. Real networks, a real TURN server, and a browser that is not on the same Mac.
+
+What the live tests found, all fixed:
+- **The library's packet store crashed the app** (`RtcpNackResponder`): a linked list, destroyed recursively, which
+  overflows the stack from about 2000 packets on. A viewer leaving after a few seconds was enough. `media.cpp` has
+  its own store; the self-test covers it with 4000 frames.
+- **Repeats kept a slow link full.** Browsers ask again while the first repeat is still in the router's queue, and
+  every request was answered: with 0.5 Mbit/s of video a 1.5 Mbit/s link stayed congested for as long as the test
+  ran. (Measured while the test link was still slower than it said, at roughly 1.2 Mbit/s, and not repeated since.)
+  Now a packet is repeated again only after a round trip, and repeats get at most a quarter of what is sent,
+  plus 50 KB.
+- **Sound started 0.3 s late.** Chrome buffers what arrives before its audio output runs and needs 4 s to catch up.
+  Sound is now held back for the first 0.5 s of a connection. A full second did not help more.
+- The first version of the test link lost about 1 ms per packet and was slower than it said.
+
+Choices:
+- The rate checks stream a tenth of the synthetic noise. All of it needs several Mbit/s even at the worst quality,
+  so below that the encoder sends one to five large pictures a second. Full-screen video on a slow link will look
+  like that, too; a smaller picture size would be the remedy and is not planned.
+- The page used is a small one in `tools/live-e2e/page`, sharing `docs/live`'s modules. The real page is L9.
+- Of an answer only candidates with literal addresses are used, not just those without `.local`: no name is looked up.
+- Sender reports take the same way as packets, which is what makes the round trip measurable.
+- Over the data channel: `paused`, `resumed`, `slow` (`on`), `viewers` (`n`), `ended`, `kicked`, `replaced` to the
+  page; `name`, `stats` (`congested`) and `bye` from it.
+- A relay that failed three times rests for 10 min only while another works, and is woken when none does.
+
+- The rest of the sound's delay is mostly the mixer's 60 ms, which Chrome evens out only slowly. Tried: holding the
+  sound back by 0.5 s and by 1 s, and `jitterBufferTarget = 0`. A shorter mixer delay needs real microphones to test.
+
+For the page (L9): set `jitterBufferTarget = 0` for Realtime, as planned. After `slowdown` it has to repeat its `hello` 3 s later, or a quick second reload never gets in.
+It should send `bye` on `pagehide`; without it a viewer is counted until ICE gives up.
+
+## L5, afterwards: sound against picture
+The first version was at the limit of 150 ms. Measured on absolute clocks, from capture to display and to ear: sound
+took a steady 180 ms, the picture 33 ms at first and 99 ms after ten seconds. Of the sound's 180, at most 53 are the
+synthetic source's buffers, 45 Chrome's jitter buffer, and the rest its audio output, where we cannot reach. Chrome
+does hold the picture back to match, but by 17 ms a second.
+- **Fix:** the video packets carry the `playout-delay` header with a minimum of 100 ms, so Chrome starts where it
+  would end up. Not when the recording has no sound. There is no maximum, or Quality could not buffer.
+- The mixer sends a block as soon as every track has reached its end instead of always after 60 ms. That is the wait
+  for a late track only.
+- **Result, 11 runs:** sound 40 to 91 ms late in the first second, 29 to 74 ms from the fourth on. The check now
+  requires 100 ms.
+- Cost: the first pictures come 65 ms later than before. After ten seconds the picture is about 35 ms later than
+  Chrome alone would have it. Other browsers may ignore the header.
+
+2026-12-29, third session: L6 and L9, with the agent interface (0 to 6, 9 to 11) merged.
+
+## L6
+Done. T: 213 tests pass (6 new). `LIVE_APP=$(tools/live-e2e/testapp.sh <scratch>) node tools/live-e2e/run.mjs --suite app`
+runs the real app, sandboxed with the store entitlements, as `app.screc.livetest`, recording the synthetic screen:
+
+| Check | Result |
+|---|---|
+| Switched off, agent interface off, idle and recording | `lsof -i` lists nothing |
+| Switched off, agent interface on | its port on 127.0.0.1 and nothing else |
+| Switched on, idle | nothing |
+| Recording, unwatched | one connection, to the relay |
+| Permanent link opened before the recording | waits, is allowed, sees and hears it; pause and resume arrive |
+| Recording stopped | the viewer is told at once; no connection a second later |
+| Started by an agent | the same; who was approved gets in without asking |
+| Switched off and on during a recording | everyone out, the recording goes on without a connection; then streams again |
+| App restarted | same link, same visitors; Reset gives another link |
+| Store file | mode 0600, nothing temporary left, a damaged one is set aside |
+| `plutil -lint` on the entitlements | OK |
+| Release build, not launched | succeeds for both architectures, `LiveDebug` is not in it; `NSLocalNetworkUsageDescription` is, `ITSAppUsesNonExemptEncryption` is not |
+
+Choices:
+- `LiveController` starts a session on the `started` event and ends it when `AppState.phase` leaves `.recording`,
+  because `finished` comes only once the files are complete. It gives no commands to the recording.
+- **The switch cannot be turned on in Release** until L8 removes that line from `Prefs.liveStreamingEnabled`. Debug
+  builds take the launch argument `-liveStreamingEnabled YES`.
+- The app itself is the sandbox test, not the harness. All peers are bound to 127.0.0.1 instead of removing `host`
+  candidates and using Cloudflare, so nothing leaves the Mac and no dialog can come. Not tested in the sandbox: STUN
+  and the Local Network question.
+- The viewer limit is a preference; link, approved visitors and TURN are in `live.json`. TURN applies from the next
+  recording on.
+- `LiveDebug` (Debug builds only) lets the suite play the user through launch arguments, also without the agent
+  interface.
+
+## L9
+Done. T: 214 tests pass (1 new: the page's policy names exactly the relays of the table).
+`LIVE_SHOTS=<folder> node tools/live-e2e/run.mjs --suite page` drives `docs/live` itself in headless Chrome and takes
+a screenshot of every state, on phone and desktop, light and dark. `tools/live-e2e/firefox.mjs` is a short run in Firefox.
+
+| Check | Result |
+|---|---|
+| Every state of the plan, plus "no relay reachable", "opened again elsewhere", "link newer than the page" | reached, against the harness or with the fault injected into the page |
+| Permanent link | opened before the recording, asks by itself once it starts, plays after approval, survives a reload and a lost connection |
+| After Stop Sharing | who watched: `ended`, then `not live yet` after 6 s. Who waited: `not live yet` after 36 to 41 s, when a reminder stays unanswered |
+| The page's answer gets lost | sent again, plays after 5 s |
+| Recording without sound | plays; Quality reaches 3 s there, too |
+| Identity | same code after a reload, another one on another link; works without IndexedDB |
+| Sound | the Watch click permits it; coming back without a click plays silently with "Turn sound on" |
+| Realtime | `jitterBufferTarget` 0 on both |
+| Quality | 3 s of buffer after 50 to 56 s; sound against picture at most 146 ms measured from beeps |
+| Back to Realtime | under 200 ms of buffer after 34 to 59 s, the test allows 60; at most 222 ms measured, 249 by the browser's own reckoning |
+| Errors, policy violations, requests beyond 127.0.0.1 | none |
+| In a frame | refuses, opens no connection |
+| Widths | nothing sticks out at 320, 390 and 1440 |
+| Firefox 162 | plays with sound, moves, pauses, resumes, reloads, ends; Quality was not measured there |
+
+Choices:
+- **Back from Quality** needs more care than the way there. Below about 1 s Chrome holds the picture longer than asked
+  and lets go by only 80 ms a second, so the sound got 400 ms ahead. The sound now waits while the picture is more
+  than 170 ms behind. At 80 it waits forever: Chrome takes 100 for in step.
+- "Too slow" also comes for a single viewer: see "One viewer, far too slow".
+- After a kick on the recording's link, whoever waits for a place has to be allowed, as for new visitors.
+- The page's `stats` also carry loss, freezes and delay, which the Mac ignores so far.
+
+Open:
+- Not tested: Safari and iPhone (their full screen is a separate path), a real slow network, a real TURN server.
+
+## Realtime/Quality default
+`Prefs.liveStartsInQuality` (off) is read whenever a viewer connects and sent as `{"t":"quality","on":…}`. The page
+follows it until the viewer uses the switch; that choice is stored with the visitor's key for the link and wins from then on.
+Suite `page`: starts in Quality; choosing Realtime lasts across a reload; without the notice, as from an older app,
+the page plays in Realtime; a page that ignores the notice plays, too. The picker in Settings is L8.
+
+## One viewer, far too slow
+A viewer who cannot even take 300 kbit/s now moves to the keyframes tier, also when alone, and the page says so. It counts
+only if the estimate or the loss keeps falling for 4 s while nothing lower can be asked for; one burst after a still
+picture or a pause does not. T: 218 tests pass (4 new).
+
+| Check (real encoder and Chrome, bandwidth limited by the test proxy) | Result |
+|---|---|
+| One viewer at 200 kbit/s | told after 5.7 to 15.1 s (4 runs), then without interruption (0 gaps in 60 looks over 30 s) |
+| Fast again | notice gone and moving after 12 to 32 s |
+| Still picture, and moving picture at 700 kbit/s, two pauses each | never told |
+
+- "Too slow" comes at once and goes only after 10 s on a better tier. With 6 s it flickered once, because trying more
+  pictures again often fails within seconds.
+- The text no longer promises a picture "every few seconds": at 150 kbit/s keyframes did not get through at all.
+  Spreading out keyframes would help there; not built.
+- Whole suites afterwards: `core` 53 of 53; `page` 67 of 68. The one failure is Chrome's way back from Quality, 60 s allowed, still
+  387 ms of buffer. Alone it passed twice, after 49 and 56 s: the limit is close. Probably unrelated to this change.
+
+## L10, and milestone 12 of the agent interface
+Done, as one text for both features: privacy page, home page, APPSTORE, RELEASING, README, CHANGELOG, LICENSING, DESIGN.
+Nothing is published, and the App Store listing is untouched.
+
+| Check | Result |
+|---|---|
+| "no network", "never uploads" and the like in README, docs, DESIGN, LICENSING, CHANGELOG | only true sentences: with both features off, about 1.0, or quoted as outdated |
+| Links | local paths and anchors exist, 36 web links answer 200 |
+| HTML (Nu validator, run locally; before that the three pages were also sent to validator.w3.org, which gave no output, so whether they arrived is unknown) | home and privacy page without findings. The home page had no doctype, no language and a label without a role; fixed. The viewer page has one: `disablepictureinpicture`, which browsers know and the validator does not |
+| Lengths | description 3194 and review notes 3205 of 4000 characters, promotional text 148 of 170 |
+| Home and privacy page, 1280 light and dark, 390 light | looked at |
+| Suite `app` | 16 of 16 |
+| Milestone 12 | T: 218 pass. The skill's front matter and tool names are covered by `AgentSetupTextTests`. No "no network" claim is left outside the history |
+
+- No text says that agents' cards are never recorded. They are "designed to be left out"; `tools/exclusion-check.swift` is
+  a step before the release.
+- The texts describe the menu bar, Settings and Acknowledgements of L7 and L8, which are on `wip/agent-interface`: true
+  only once both are merged.
+- For the user to decide: privacy label, French encryption declaration, the date and wording of the privacy page.
+- Missing in the app: a link to the privacy policy (guideline 5.1.1(i)); Settings links only to screc.app.
+## Two bugs before L7
+- **The test for torn footage** failed because of the test. Reproduced with 600 tears: about half of them leave a
+  gap in presentation order, because frames are stored in decode order (`… 53 51 50 52 …`). In every tear that was
+  decoded, exactly the frames before the tear came back, each at its time. So a crash loses what is behind the tear in the file and nothing
+  else. The test now tears each of the last nine frames of one snapshot and compares with exactly what is left.
+- **The old click at the end** had two causes, both confirmed by tests that failed before the fix
+  (`ClickRingTests`, the real engine on the synthetic screen): the heartbeat did not keep the cleared picture as `lastFrame`,
+  and a click that ended before the first heartbeat was never cleared, neither in the file nor for the stream.
+
+## L7
+Done. T: 237 tests pass (7 new). `tools/agent-smoke.py <app> --only live`: 106 of 106, group `item` unchanged.
+
+| Check | Result |
+|---|---|
+| Streaming off | 10 states, light and dark: pixel-identical to before the zones; menu unchanged |
+| Click, right click, ⌥, ⌥⇧ on stop in 10 situations (nobody, waiting, crowd, popover open, its zone gone, just copied, no relay, sharing stopped, agent, all) | one click each always does it. **The stop condition was not reached** |
+| Link zone with every click and modifier | copies the recording's link, never stops |
+| Zones as accessibility children | label, press; *show menu* on link and viewers |
+| Real app, mock relay, Chrome | wait → Allow in the popover → picture → second viewer through the copied link → Kick → Stop Sharing; the recording goes on |
+
+Choices:
+- **A popover, not a menu** (`ViewersPopover.swift` instead of `ViewersMenu.swift`), as for the agents: a menu swallows the
+  click on stop. Both share `StatusPopover`.
+- **Rows never move while it is open** (`LiveVisitorList`): newcomers come last, and who has gone or been handled stays as “Denied”,
+  “Kicked” or “Gone”. Buttons that have just appeared ignore clicks for 0.7 s, so that a double click on Allow
+  does not kick, and nobody is let in by a click meant for something else.
+- With nobody there only the link zone exists. **A right click on it opens the popover**, which has both links and
+  Stop Sharing; its tooltip says so. While recording no menu can be opened, so this is the only place for them.
+- “No relay” is shown after 5 s without one. Connecting at the start of each recording is not a fault.
+- After Stop Sharing the permanent link's button is disabled, with the reason.
+- Small changes in `screc/Live`: `LiveStatus.openLinks` and `Viewer.visitor`; `LiveController.onChange`;
+  `recordingLink()` reports the new status.
+- All copying goes through `Clipboard`. A Debug build whose identity is not `app.screc` uses a pasteboard of its own.
+  The smoke test always starts the app with streaming off, a dead local relay and peers bound to 127.0.0.1.
+
+Not verified: a real mouse, VoiceOver, a crowded menu bar (locked screen).
+
+## L8
+Done. T: 244 tests pass (7 new). Settings › Live Streaming (`LiveSettingsView.swift`), Settings › About ›
+Acknowledgements (`AcknowledgementsView.swift`). **Release builds can now switch streaming on**: the texts listed
+under “Privacy” have to change before the next release (L10).
+
+| Check | Result |
+|---|---|
+| Upload estimate, TURN parsing with reasons | unit tests |
+| Reset, Remove | through `LiveController` in the smoke test. The question before Reset is a standard alert, only read, not clicked |
+| Streaming off, agents off, idle and recording | `lsof -i` lists nothing |
+| Acknowledgements | unit test: licence texts of the seven vendored components, versions of KeyboardShortcuts and the MCP SDK |
+| Rendered light and dark, off, on and everything opened | looked at |
+| The whole smoke test | 487 of 487 |
+| Status item with streaming off | still pixel-identical |
+| `tools/live-e2e`, suite `core` | 52 of 53 while the Mac was also building: back to 3.8 Mbit/s after 20.4 s instead of 20 s, a limit L5 already called close. Alone 18.5 and 19.5 s |
+
+Choices:
+- “Viewers start with: Realtime / Quality” is stored as `liveStartsInQuality` (default Realtime). Sending it to the page
+  belongs to the streaming branch; until that is merged the picker has no effect.
+- Everything applies at once and the section says so. Only the TURN server has a Save button, because half of one
+  is of no use; it counts from the next recording on.
+- **Bug fixed:** Reset without a recording kept the people who had been let in, against the plan. They had to ask again anyway,
+  because a browser has another key on another link, but stayed in the list.
+- The people who were let in are listed with their codes, since names are self-chosen.
+- TURN: IPv6 addresses are rejected too; the address given to viewers would be malformed.
+- The acknowledgements are one generated file (`tools/acknowledgements.py`), with the packages of the MCP SDK that are
+  linked: Swift Crypto, SwiftLog, Swift System, Yams and LibYAML. They were missing from THIRD-PARTY.md. noble is
+  only in the page. Of Mbed TLS's two licences only the chosen one is shown.
+- **Before each release run `tools/acknowledgements.py` again.** Swift Crypto, SwiftLog, Swift System and Yams come with the
+  MCP SDK and are pinned nowhere (`Package.resolved` is not in the repository), so a clean clone may link other
+  versions than the list says, and no test notices.
+- Changes in `screc/Live`: `LiveStore.resetLink` and `LiveController.resetPermanentLink` forget the people who were let in;
+  new `LiveController.rememberedVisitors` and, in Debug builds, `debugRemember`.
+
+Not verified: the sheet and the alert in a real window, and typing in the fields.
+
+## Security review
+2026-12-29. A review of the merged branch by reading; its findings about streaming, each checked before the fix.
+
+| # | Finding | Seen before the fix | Now |
+|---|---|---|---|
+| 1 | Media for a viewer who is not shown | yes: 1738 packets in 4 s, 0 shown | none, and nothing is captured |
+| 2 | A pause undone while a window returns | by reading | state is checked after the lookup, a failed lookup is repeated (`WindowReturn`) |
+| 3 | Old `hello` throws out approved viewers | yes (unit test) | see *Replay* |
+| 6 | Back unapproved after a kick, with a second browser | yes, both ways | the first kick voids open offers; only who is watching then may return |
+| 7 | Flood of names | yes: 3000 updates | 2 updates; the last name counts |
+| 9 | Unanswered offers take all places | yes | only shown viewers take places |
+| 10 | A kick in the last moment is not saved | by reading | approvals are decided and saved in `LiveController`, not reported back |
+| 11 | A kick misses somebody who is reconnecting | by reading | kicks are for the visitor, not the connection |
+| 12 | Tabs hide a name from the filter | yes | lines are rebuilt from checked fields |
+| 13 | One relay shifts the clock for all | by reading | one offset per relay |
+| 14 | Unauthenticated contents fill memory | by reading | digests on the Mac; the page remembers 500 it could open |
+| 15 | Crash at the end of a session | not reproduced | `flush` checks first |
+| 16 | The page does not correct its clock | by reading | asks its own server, one retry |
+| – | Microphone with 4 channels without a layout | yes: crash | all channels are heard on both sides; what cannot be converted is silent |
+| – | Voice only on the right channel | **no**: it is heard, on the right, and in mono | test added |
+
+- **A reload at the very moment of the first kick** on a per-recording link counts as "not watching": that visitor has to ask.
+  Otherwise a second browser could get in the same way.
+- "Connecting" visitors are still not shown. They take no place and get nothing.
+- Names go to disk on the main thread, but at most once a second per viewer, in a file of a few KB. Decisions are saved at once there on purpose.
+- Not tried with a real window: the screen is locked. The logic is tested with a stand-in for the lookup.
+- Somebody with a per-recording link and many keys can still delay others who are connecting. Kick or Stop Sharing and a new link end that.

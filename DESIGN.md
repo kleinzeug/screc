@@ -60,6 +60,8 @@ Pure native Swift. **No ffmpeg** — see §5 for why it adds nothing here.
 | GIF | `AVAssetReader` frame sampling → ImageIO `CGImageDestination` (default) or gifski (licensing decision, §5.3) |
 | Settings | SwiftUI `Form.formStyle(.grouped)`, `@AppStorage` |
 | Hotkeys | [sindresorhus/KeyboardShortcuts](https://github.com/sindresorhus/keyboardshortcuts) (MIT, no extra TCC permission, MAS-safe) |
+| Live streaming | WebRTC through [libdatachannel](https://github.com/paullouisageneau/libdatachannel) with Mbed TLS, connection messages over public Nostr relays (§5.7) |
+| Agent interface | [MCP Swift SDK](https://github.com/modelcontextprotocol/swift-sdk) behind an HTTP listener on 127.0.0.1 (§5.8) |
 | Login item | `SMAppService.mainApp` (macOS 13+) |
 | Updates | Mac App Store (decided 2026-07-28: binaries ship ONLY via MAS — Sparkle dropped; it is unnecessary there and forbidden in sandboxed store builds) |
 
@@ -389,6 +391,52 @@ SCStream → VideoLane / AudioLane → FootageRecorder → ChunkFile(s) → Clip
 
 ---
 
+### 5.6 The capture tap
+
+`ScreenRecorderEngine` hands every finished frame and sound buffer to the attached
+`CaptureTap`s. Live streaming takes its pictures and sound there, and an agent's
+live stream its pictures; for single pictures agents ask for the current frame. Neither may hold up the recording: a tap must not
+block, must not change the frame, and may keep at most one buffer, because
+ScreenCaptureKit has only five and loses frames when they run out. The recording was measured to stay the same, frame by frame, with
+the synthetic source; not yet with a real screen.
+
+### 5.7 Live streaming
+
+Off by default (`screc/Live`, `docs/live`; decisions, protocol, threat model and
+measurements in [plans/live-streaming.md](plans/live-streaming.md)).
+
+- **One encoder for all viewers**, separate from the file's: low-latency H.264 without
+  B-frames, and Opus. It runs only while somebody is watching. The bitrate follows the
+  viewers' connections; one who is far slower than the others gets every other frame,
+  then only keyframes. A single viewer sets the pace until even 300 kbit/s is too much.
+- **No server of ours.** Both sides find each other through six public Nostr relays.
+  Messages are sealed with HPKE to keys that travel in the link's fragment, so a relay
+  can neither read them nor put itself in between. Media is peer to peer (ICE,
+  DTLS-SRTP), with Cloudflare's STUN server and an optional TURN server of the user's.
+- **Who gets in** is decided by `LiveProtocol`, pure and tested: approval once per browser
+  on the permanent link, direct entry on the link for one recording.
+- **The page** is static, without a build step or third-party loads. It has to keep
+  understanding every protocol version ever shipped, since sold apps cannot be updated
+  by us. Relays are numbered; the table in the app and the one in the page are append-only.
+- **Lip sync:** Chrome plays sound about 100 ms later than pictures and takes ten seconds
+  to even that out. The video asks for that delay from its first packet.
+
+### 5.8 Agent interface
+
+Off by default (`screc/Agent`; design, threat model and measurements in
+[plans/agent-interface.md](plans/agent-interface.md)).
+
+- **An MCP server inside the app**, streamable HTTP on 127.0.0.1 only. The sandbox rules
+  out a helper started by the agent, and the app has to run anyway.
+- **One token per tool**; screc keeps only its hash. Requests with an `Origin` header or an
+  unknown `Host` are refused, which keeps web pages out.
+- **Commands go through `AppState.perform(_:origin:)`**, as the user's do, and answer
+  instead of opening alerts. Agents wait for events with a cursor, so none is lost.
+- **Always visible:** the menu-bar item shows when a tool looks at the recording.
+- **Cards** are shown only once screc's own windows are known to be excluded from the
+  capture. That a card opened later is really absent from the picture is still to be
+  checked with a real screen (`tools/exclusion-check.swift`, see §11).
+
 ## 6. Permissions & onboarding
 
 Screen recording is **pure TCC** (no entitlement exists). Key facts:
@@ -414,6 +462,8 @@ Screen recording is **pure TCC** (no entitlement exists). Key facts:
 - Mic (only if enabled): `com.apple.security.device.audio-input` (sandbox) +
   `NSMicrophoneUsageDescription`. `NSScreenCaptureUsageDescription` is **not a
   real key** (circulates in cross-platform templates) — omit.
+- Local Network: macOS asks when the first viewer in the same network connects
+  (`NSLocalNetworkUsageDescription`). Declining costs only those viewers.
 - Dev annoyance fix: sign Debug builds with an **Apple Development** cert +
   stable bundle id (never ad-hoc) — otherwise every rebuild re-prompts TCC, and
   Sequoia effectively refuses SCK for ad-hoc binaries.
@@ -468,7 +518,8 @@ design instead of a retrofit.
 ### Stage 3 — Mac App Store
 - Swap to sandbox entitlements: `app-sandbox`,
   `files.user-selected.read-write`, `files.bookmarks.app-scope`,
-  `device.audio-input` (if mic). Remove Sparkle. No temporary exceptions.
+  `device.audio-input` (if mic), `network.server` (agents, and any UDP socket) and
+  `network.client` (live streaming). Remove Sparkle. No temporary exceptions.
 - Storage default → container tmp + boot-aware purge.
 - Review guidelines in play: 2.4.5(i) sandbox, **2.5.14** explicit consent +
   visible recording indication (status-item stop button + system purple
@@ -604,7 +655,8 @@ differentiate on convenience, not limits.
   account-free appstore.xcconfig, Apple Distribution), sandbox storage
   (container tmp + boot-time purge re-creating the /tmp promise;
   bookmark-based custom folders; no movies entitlement), store metadata
-  (category Video, export-compliance exempt, sanitized x.y.z versions +
+  (category Video, export-compliance exempt until live streaming brought its own
+  encryption, see docs/APPSTORE.md §3, sanitized x.y.z versions +
   UTC-timestamp build numbers), debug mode compiled out. Remaining is
   process, not code: App Store Connect record + assets, review notes
   (2.5.14 consent copy), TestFlight pass, Tahoe verification, listing.
@@ -627,6 +679,14 @@ differentiate on convenience, not limits.
 6. **Idle-frame padding**: SCK's damage-driven delivery means a static screen
    yields no frames; the writer path must repeat last frames or the duration
    collapses — core correctness item in M1, easy to get subtly wrong.
+
+7. **Cards in recordings**: they are designed to be left out, but no test with a real
+   screen has confirmed it. `tools/exclusion-check.swift` has to print `PASS` for all four
+   modes before a release says so.
+8. **Public relays** owe us nothing. Six independent ones are the plan; if all of them
+   vanish, the page can name new ones, but sold apps keep their table until updated.
+9. **Encryption paperwork**: the French declaration has to exist before a build with live
+   streaming can be sold in France (docs/APPSTORE.md §3).
 
 ## 12. Key references
 

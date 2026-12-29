@@ -11,6 +11,18 @@ struct AgentHTTPResponse: Sendable {
     var status: Int
     var headers: [String: String] = [:]
     var body = Body.data(Data())
+    /// Marks the end of a stream whose length is not known in advance, so that
+    /// the client can tell it from a connection that broke.
+    var isChunked = false
+    /// Gets a way to end the connection from outside, also while the client is
+    /// not reading.
+    var onConnect: (@Sendable (_ hangUp: @escaping @Sendable () -> Void) -> Void)?
+
+    /// Why there is nothing to send.
+    struct Refusal: Error {
+        var status: Int
+        var reason: String
+    }
 
     static func text(_ status: Int, _ text: String, headers: [String: String] = [:]) -> Self {
         .init(status: status,
@@ -248,11 +260,13 @@ final class AgentHTTPListener: Sendable {
         }
 
         private func write(_ response: AgentHTTPResponse, isHead: Bool) async throws {
+            response.onConnect? { [weak self] in self?.close() }
             var headers = response.headers.filter { $0.key.lowercased() != "connection" }
             if case .data(let data) = response.body,
                !headers.keys.contains(where: { $0.lowercased() == "content-length" }) {
                 headers["Content-Length"] = String(data.count)
             }
+            if response.isChunked { headers["Transfer-Encoding"] = "chunked" }
             headers["Connection"] = "close"
             let head = "HTTP/1.1 \(response.status) \(Self.reason(response.status))\r\n"
                 + headers.sorted { $0.key < $1.key }.map { "\($0): \($1)\r\n" }.joined() + "\r\n"
@@ -262,7 +276,15 @@ final class AgentHTTPListener: Sendable {
             case .data(let data):
                 if !data.isEmpty { try await send(data) }
             case .stream(let chunks):
-                for try await chunk in chunks { try await send(chunk) }
+                for try await chunk in chunks where !chunk.isEmpty {
+                    guard response.isChunked else {
+                        try await send(chunk)
+                        continue
+                    }
+                    try await send(Data((String(chunk.count, radix: 16) + "\r\n").utf8) + chunk
+                        + Data("\r\n".utf8))
+                }
+                if response.isChunked { try await send(Data("0\r\n\r\n".utf8)) }
             }
         }
 
@@ -285,8 +307,11 @@ final class AgentHTTPListener: Sendable {
             case 403: "Forbidden"
             case 404: "Not Found"
             case 405: "Method Not Allowed"
+            case 409: "Conflict"
             case 416: "Range Not Satisfiable"
             case 421: "Misdirected Request"
+            case 429: "Too Many Requests"
+            case 503: "Service Unavailable"
             default: "Status \(status)"
             }
         }

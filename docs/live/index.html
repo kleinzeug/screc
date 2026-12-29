@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- GitHub Pages sends no headers of ours. The relays are those in relays.js; a test compares them. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src blob: mediastream:; connect-src 'self' wss://relay.primal.net wss://relay.snort.social wss://nos.lol wss://relay.nostr.net wss://relay.ditto.pub wss://offchain.pub; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<meta name="color-scheme" content="light dark">
+<title>Watch live — screc</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="live.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+
+<header>
+  <a class="brand" href="/" target="_blank" rel="noopener">screc</a>
+</header>
+
+<main id="card" hidden>
+  <p class="tc" id="eyebrow"></p>
+  <h1><span id="title"></span><span class="dot">.</span></h1>
+  <p class="lede" id="text" aria-live="polite"></p>
+
+  <div id="code" hidden>
+    <p class="code" id="code-tiles"></p>
+    <p class="hint">Your code. It has to be the same on their screen.</p>
+  </div>
+
+  <form id="form" hidden>
+    <label for="name">Your name</label>
+    <input id="name" maxlength="40" autocomplete="name" autocapitalize="words" spellcheck="false" placeholder="So they know who is watching" enterkeyhint="go">
+    <button class="btn primary" type="submit">Watch</button>
+  </form>
+  <button class="btn primary" id="action" type="button" hidden></button>
+
+  <p class="hint" id="note" hidden></p>
+</main>
+
+<section id="player" aria-label="Live recording" hidden>
+  <video id="video" playsinline disablepictureinpicture></video>
+
+  <div id="veil" role="status" hidden>
+    <p id="veil-title"></p>
+    <p id="veil-text"></p>
+  </div>
+  <p id="slow" role="status" hidden>Your connection is too slow for video. New pictures come only now and then.</p>
+  <button id="unmute" type="button" hidden>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9z"/><path class="line" d="m17 9 5 6m0-6-5 6"/></svg>
+    Turn sound on
+  </button>
+
+  <div id="bar">
+    <span class="badge" id="badge">LIVE</span>
+    <span class="count" id="count" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path class="line" d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+      <span id="viewers"></span>
+    </span>
+    <span class="space"></span>
+    <div class="switch" id="mode" role="group" aria-label="Playback" hidden>
+      <button type="button" id="realtime" aria-pressed="true" title="As close to live as possible">Realtime</button>
+      <button type="button" id="quality" aria-pressed="false" title="Three seconds behind, and smooth on a shaky connection">Quality</button>
+    </div>
+    <button class="icon" id="mute" type="button" aria-label="Mute" aria-pressed="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9z"/><path class="line on" d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/><path class="line off" d="m17 9 5 6m0-6-5 6"/></svg>
+    </button>
+    <button class="icon" id="info" type="button" aria-label="Details" aria-expanded="false" aria-controls="details">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle class="line" cx="12" cy="12" r="9"/><path class="line" d="M12 11v6"/><circle cx="12" cy="7.5" r="1.2"/></svg>
+    </button>
+    <button class="icon" id="full" type="button" aria-label="Full screen">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path class="line" d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg>
+    </button>
+  </div>
+
+  <aside id="details" hidden>
+    <dl>
+      <dt>Picture</dt><dd id="d-size">–</dd>
+      <dt>Bitrate</dt><dd id="d-rate">–</dd>
+      <dt>Delay</dt><dd id="d-delay">–</dd>
+      <dt>Lost</dt><dd id="d-loss">–</dd>
+      <dt>Path</dt><dd id="d-path">–</dd>
+      <dt>Your code</dt><dd id="d-code">–</dd>
+    </dl>
+    <label for="rename">Your name</label>
+    <input id="rename" maxlength="40" autocomplete="off" spellcheck="false" enterkeyhint="done">
+  </aside>
+</section>
+
+<footer>
+  <p>Encrypted all the way from their Mac to you. While you watch, you can both learn each other’s internet address. <a href="/privacy" target="_blank" rel="noopener">Privacy</a></p>
+</footer>
+
+<noscript><p class="noscript">This page needs JavaScript to play a live recording.</p></noscript>
+</body>
+</html>

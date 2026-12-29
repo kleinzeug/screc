@@ -24,6 +24,9 @@ packages:
   swift-sdk:
     url: https://github.com/modelcontextprotocol/swift-sdk
     exactVersion: 1.0.0
+  # WebRTC for live streaming, vendored source (tools/vendor-rtc.sh).
+  ScrecRTC:
+    path: Packages/ScrecRTC
 targets:
   screc:
     type: application
@@ -38,6 +41,7 @@ targets:
       - package: KeyboardShortcuts
       - package: swift-sdk
         product: MCP
+      - package: ScrecRTC
     scheme:
       testTargets:
         - screcTests
@@ -65,8 +69,10 @@ targets:
         INFOPLIST_KEY_NSHumanReadableCopyright: "© 2026 Philipp Holzschneider"
         INFOPLIST_KEY_NSMicrophoneUsageDescription: "screc records the microphone only while you are recording, and only when microphone capture is enabled in Settings."
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.video
-        # Skips the export-compliance question on every upload.
-        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
+        # No ITSAppUsesNonExemptEncryption: with Mbed TLS and libSRTP inside, "NO" would
+        # be wrong, so App Store Connect asks at the next upload.
+        # Shown by macOS when the first viewer in the same network connects.
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "screc sends your live stream directly to viewers in your own network, and only to people you let in."
         ENABLE_HARDENED_RUNTIME: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         # CODE_SIGN_ENTITLEMENTS deliberately NOT set here: it lives in the
@@ -74,13 +80,74 @@ targets:
         # appstore.xcconfig) — a project-level value would override both.
         ENABLE_USER_SCRIPT_SANDBOXING: NO
 
+  # Runs the live streaming code without the app (tools/live-harness). Has its own
+  # scheme and identity, and is never embedded in the app or archived with it.
+  LiveHarness:
+    type: tool
+    platform: macOS
+    sources:
+      - path: tools/live-harness
+      - path: screc/Live
+        # The app's side of it.
+        excludes: [LiveController.swift, LiveDebug.swift]
+      # The engine and what it needs, to record without the app.
+      - path: screc/Core/ScreenRecorderEngine.swift
+      - path: screc/Core/CaptureTap.swift
+      - path: screc/Core/SyntheticSource.swift
+      - path: screc/Core/OutputSizing.swift
+      - path: screc/Core/RecordingPreset.swift
+      - path: screc/Core/DefaultsKey.swift
+      - path: screc/Core/ChunkLedger.swift
+      - path: screc/Core/ChunkFile.swift
+      - path: screc/Core/VideoLane.swift
+      - path: screc/Core/AudioLane.swift
+      - path: screc/Core/FootageRecorder.swift
+      - path: screc/Core/FootageSession.swift
+      - path: screc/Core/ClipJoiner.swift
+      - path: screc/Core/InputMonitor.swift
+      - path: screc/Core/ScrecError.swift
+      - path: screc/Core/Log.swift
+      - path: screc/UI/InputOverlay.swift
+      - path: screc/UI/CaptureAnchorWindow.swift
+    dependencies:
+      - package: ScrecRTC
+        products: [ScrecRTC, ScrecRTCLoopback]
+    scheme: {}
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.screc.liveharness
+        PRODUCT_NAME: LiveHarness
+        GENERATE_INFOPLIST_FILE: YES
+        CREATE_INFOPLIST_SECTION_IN_BINARY: YES
+        CODE_SIGN_IDENTITY: "-"
+        SKIP_INSTALL: YES
+
   # Hermetic unit tests: no app host, no GUI session needed (CI-safe). The
   # pure-logic sources under test are compiled directly into the bundle.
   screcTests:
     type: bundle.unit-test
     platform: macOS
+    dependencies:
+      - package: ScrecRTC
     sources:
       - path: screcTests
+      - path: screc/Live/RelayTable.swift
+      - path: screc/Live/LiveLink.swift
+      - path: screc/Live/LiveCrypto.swift
+      - path: screc/Live/NostrEvent.swift
+      - path: screc/Live/LiveMessages.swift
+      - path: screc/Live/LiveProtocol.swift
+      - path: screc/Live/LiveRateController.swift
+      - path: screc/Live/LiveVideoEncoder.swift
+      - path: screc/Live/LiveAudioMixer.swift
+      - path: screc/Live/OpusEncoder.swift
+      - path: screc/Live/RelayPool.swift
+      - path: screc/Live/RTCPeer.swift
+      - path: screc/Live/LiveStore.swift
+      - path: screc/Live/LiveSession.swift
+      - path: screc/Live/LiveMedia.swift
+      - path: screc/Core/CaptureTap.swift
+      - path: screc/Core/WindowReturn.swift
       - path: screc/Core/OutputSizing.swift
       - path: screc/Core/RecordingNames.swift
       - path: screc/Core/GIFTiming.swift
@@ -89,6 +156,10 @@ targets:
       - path: screc/Core/DefaultsKey.swift
       - path: screc/UI/RectAdjust.swift
       - path: screc/UI/RecordingClick.swift
+      - path: screc/UI/StatusZones.swift
+      - path: screc/UI/LiveVisitorList.swift
+      - path: screc/UI/LiveSettingsInput.swift
+      - path: screc/Core/Acknowledgement.swift
       - path: screc/Core/RecordingCommand.swift
       - path: screc/Core/RecordingEvent.swift
       # The agent interface up to, but without, the MCP SDK and AppKit.
@@ -103,6 +174,8 @@ targets:
       - path: screc/Agent/AgentCallError.swift
       - path: screc/Agent/AgentCards.swift
       - path: screc/Agent/AgentSetupText.swift
+      - path: screc/Agent/AgentWatchers.swift
+      - path: screc/Agent/AgentFrames.swift
       # The footage pipeline: real encoders, but no screen capture.
       - path: screc/Core/ChunkLedger.swift
       - path: screc/Core/ChunkFile.swift
@@ -115,6 +188,12 @@ targets:
       - path: screc/Core/SyntheticSource.swift
       - path: screc/Core/ScrecError.swift
       - path: screc/Core/Log.swift
+      # The engine, recording the synthetic screen.
+      - path: screc/Core/RecordingStats.swift
+      - path: screc/Core/ScreenRecorderEngine.swift
+      - path: screc/Core/InputMonitor.swift
+      - path: screc/UI/InputOverlay.swift
+      - path: screc/UI/CaptureAnchorWindow.swift
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES

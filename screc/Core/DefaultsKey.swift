@@ -34,6 +34,9 @@ enum DefaultsKey {
     static let agentInterfaceEnabled = "agentInterfaceEnabled"
     static let agentPort = "agentPort"
     static let agentPairings = "agentPairings"
+    static let liveStreamingEnabled = "liveStreamingEnabled"
+    static let liveViewerLimit = "liveViewerLimit"
+    static let liveStartsInQuality = "liveStartsInQuality"
 }
 
 /// Read-side helpers with defaults that match the SwiftUI `@AppStorage`
@@ -119,6 +122,19 @@ enum Prefs {
     static var agentPort: UInt16 {
         UInt16(exactly: UserDefaults.standard.integer(forKey: DefaultsKey.agentPort))
             .flatMap { $0 >= 1024 ? $0 : nil } ?? defaultAgentPort
+    }
+    /// Lets people with a link watch recordings live. Off by default; screc then
+    /// connects to nothing.
+    static var liveStreamingEnabled: Bool {
+        UserDefaults.standard.bool(forKey: DefaultsKey.liveStreamingEnabled)
+    }
+    /// Viewers start about three seconds behind, but smoother. They can switch themselves.
+    static var liveStartsInQuality: Bool {
+        UserDefaults.standard.bool(forKey: DefaultsKey.liveStartsInQuality)
+    }
+    static var liveViewerLimit: Int {
+        let limit = UserDefaults.standard.integer(forKey: DefaultsKey.liveViewerLimit)
+        return limit == 0 ? 5 : min(max(limit, 1), 20)
     }
     /// Development escape hatch: pretend the screen-recording permission was
     /// granted and record black frames, so the UI can be exercised without

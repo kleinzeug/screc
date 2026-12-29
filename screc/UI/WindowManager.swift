@@ -11,16 +11,18 @@ final class WindowManager: NSObject, NSWindowDelegate {
     private let permissions: PermissionManager
     private let store: RecordingStore
     private let agents: AgentController
+    private let live: LiveController
     private var onboardingWindow: NSWindow?
     private var settingsWindow: NSWindow?
     private var gifEditorWindow: NSWindow?
 
     init(state: AppState, permissions: PermissionManager, store: RecordingStore,
-         agents: AgentController) {
+         agents: AgentController, live: LiveController) {
         self.state = state
         self.permissions = permissions
         self.store = store
         self.agents = agents
+        self.live = live
         super.init()
     }
 
@@ -59,7 +61,8 @@ final class WindowManager: NSObject, NSWindowDelegate {
                                           onClose: { [weak self] in
                                               self?.settingsWindow?.close()
                                           })
-                .environmentObject(agents)))
+                .environmentObject(agents)
+                .environmentObject(live)))
         settingsWindow = window
         present(window)
     }

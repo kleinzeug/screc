@@ -57,6 +57,25 @@ start on a keyframe, so they run up to one keyframe interval (4 seconds by
 default) longer than asked. If screc or the Mac crashes, the footage buffered so
 far turns up in Recent Recordings, marked "recovered", at the next launch.
 
+**Live streaming** (off by default) lets people watch a recording in their browser
+while it runs. The link button in the menu bar copies a link for this recording;
+the permanent link works for all of them, and you let each new person in once. The
+menu bar shows who is watching or waiting. Picture and sound go straight from your
+Mac to the viewers, encrypted. Public servers help both sides find each other; they
+see internet addresses, not your screen. How it works:
+[plans/live-streaming.md](plans/live-streaming.md).
+
+**AI agents** (off by default): Settings › AI Agents connects Claude Code or Codex on
+this Mac with one paste into Terminal. A connected tool can start and stop
+recordings, look at what is being recorded, wait until a recording is finished and
+work with the file, and show you cards with its questions and results. It works
+through [MCP](https://modelcontextprotocol.io), on this Mac only, and a skill tells
+the tool how. What a tool reads, it sends to its provider. How it works:
+[plans/agent-interface.md](plans/agent-interface.md).
+
+With both switched off, ***screc*** makes no network connections. Who sees what when
+you use them is on the [privacy page](https://screc.app/privacy).
+
 Output is live-encoded H.264/HEVC at your target bitrate, or GIF (auto-converted
 on stop, with an in-app frame editor for trimming frames). Recordings land in
 `/tmp/screc` by default, so they clean themselves up on reboot.
@@ -78,8 +97,8 @@ ever needs to pay for this.
 
 ## Building
 
-Requirements: **macOS 15+**, **Xcode 16.4+** (what CI builds with; newer
-versions work too).
+Requirements: **macOS 15+**, **Xcode 26.2+** (the MCP library needs
+its Swift 6.2.3; CI builds with the newest one it has).
 
 The Xcode project is generated from `project.yml` with
 [XcodeGen](https://github.com/yonaskolb/XcodeGen), so the `.xcodeproj` stays out
@@ -104,8 +123,11 @@ xcodebuild -project screc.xcodeproj -scheme screc \
 open build/Build/Products/Debug/screc.app
 ```
 
-The one dependency, [KeyboardShortcuts](https://github.com/sindresorhus/KeyboardShortcuts)
-(MIT), resolves automatically via Swift Package Manager on first build.
+Two dependencies resolve automatically via Swift Package Manager on first build:
+[KeyboardShortcuts](https://github.com/sindresorhus/KeyboardShortcuts) and the
+[MCP Swift SDK](https://github.com/modelcontextprotocol/swift-sdk). The WebRTC
+libraries for live streaming are in the repository, under `Packages/ScrecRTC`.
+[THIRD-PARTY.md](THIRD-PARTY.md) lists everything with its licence.
 
 ### First run: screen-recording permission
 
@@ -177,7 +199,7 @@ license below. Bug reports and feature ideas go in
 
 [MIT](LICENSE) for the source: clone it, build it, change it, ship your fork.
 See [LICENSING.md](LICENSING.md) for how that fits together with the paid App
-Store build.
+Store build and with the libraries screc contains.
 
 Binaries distributed through the Mac App Store are covered by Apple's standard
 EULA and sold for a small fee. Buying one is never required — it exists purely
