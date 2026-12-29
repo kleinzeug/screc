@@ -1383,8 +1383,9 @@ def test_item(app):
     check("their frames meet and cover the item", children[0]["from"] == 0
           and children[-1]["to"] == everything["width"]
           and all(a["to"] == b["from"] for a, b in zip(children, children[1:])), children)
-    waiting = json.loads(debug("render-item?describe=1&state=recording&waiting=1"))["children"]
-    check("waiting only", waiting[0]["label"] == "1 waiting to be let in", waiting)
+    waiting = json.loads(debug("render-item?describe=1&state=recording&link=ready&waiting=1&door=2"))["children"]
+    check("waiting and at the door", waiting[0]["label"]
+          == "Nobody is watching live, 1 waiting to be let in, 2 at the door", waiting)
 
     # Assistive tools.
     look(claude)
@@ -1466,33 +1467,37 @@ def test_live(app):
     live(remember=3)
     names_before = live(remembered=1).split("|")
     live(forget=1)
-    check("Remove takes one of the people let in away", len(names_before) == 3
+    check("Remove takes one of the accounts that are always allowed away", len(names_before) == 3
           and live(remembered=1).split("|") == names_before[1:], names_before)
     live(reset=1)
     old, permanent = permanent, live(permanent=1)
-    check("Reset makes another link and forgets everybody", permanent != old and "#" in permanent
-          and live(remembered=1) == "", live(remembered=1))
+    check("Reset makes another link and keeps the accounts", permanent != old and "#" in permanent
+          and live(remembered=1).split("|") == names_before[1:], live(remembered=1))
+
+    live(forget=1)
+    live(forget=1)
 
     # The real session. Its relay does not answer.
     record(claude)
     time.sleep(1)
     shown = item()
-    check("recording, nobody there: the link and nothing else", names() == ["link"]
-          and shown["children"][0]["label"] == "Copy live streaming link", shown)
-    check("the item grows by the zone", shown["width"] - plain["width"] == 22, shown)
+    check("recording, nobody there: the audience and the link", names() == ["viewers", "link"]
+          and [child["label"] for child in shown["children"][:2]]
+          == ["Nobody is watching live", "Copy live streaming link"], shown)
+    check("the item grows by the two zones", shown["width"] - plain["width"] == 44, shown)
     live(clear=1)
     on("link", wait=0.2)
     link = live(clipboard=1)
     check("a click copies the link of this recording", "#" in link and link != permanent
           and state(claude) == "recording")
-    check("and shows it", item()["children"][0]["label"] == "Live streaming link copied"
+    check("and shows it", item()["children"][1]["label"] == "Live streaming link copied"
           and item()["width"] == shown["width"], item())
     time.sleep(1.6)
-    check("for a moment", item()["children"][0]["label"].startswith("Copy live streaming link"), item())
+    check("for a moment", item()["children"][1]["label"].startswith("Copy live streaming link"), item())
     time.sleep(4)
     shown = item()
-    check("no relay for 5 s: says why", "no relay can be reached" in shown["children"][0]["label"]
-          and "no relay can be reached" in shown["zones"][0]["tool_tip"], shown)
+    check("no relay for 5 s: says why", "no relay can be reached" in shown["children"][1]["label"]
+          and "no relay can be reached" in shown["zones"][1]["tool_tip"], shown)
     for name, options in {"click": {}, "⌥": {"alt": 1}, "⌥⇧": {"alt": 1, "shift": 1},
                           "top edge": {"y": 0.5}, "bottom edge": {"y": 32}}.items():
         live(clear=1)
@@ -1503,11 +1508,15 @@ def test_live(app):
     check("link, right click: opens the popover", popover() == [] and state(claude) == "recording")
     on("link", right=1)
     check("and closes it", popover() is None and state(claude) == "recording")
+    on("viewers")
+    check("the audience symbol opens it, too, with nobody there", popover() == [] and state(claude) == "recording")
+    on("viewers")
+    check("and closes it again", popover() is None and state(claude) == "recording")
     live(clear=1)
-    debug("press-item?index=0")
+    debug("press-item?index=1")
     time.sleep(0.3)
     check("pressing the link copies it", live(clipboard=1) == link)
-    debug("press-item?index=0&menu=1")
+    debug("press-item?index=1&menu=1")
     time.sleep(0.3)
     check("its menu action opens the popover", popover() == [])
     live(clear=1, copy="permanent")
@@ -1516,7 +1525,9 @@ def test_live(app):
     # Visitors.
     live(pretend=1, waiting=1)
     check("somebody waits, nobody watches", names() == ["viewers", "link"]
-          and item()["children"][0]["label"] == "1 waiting to be let in", item())
+          and item()["children"][0]["label"] == "Nobody is watching live, 1 waiting to be let in", item())
+    live(pretend=1, door=2)
+    check("two at the door", item()["children"][0]["label"] == "Nobody is watching live, 2 at the door", item())
     live(pretend=1, waiting="0,1", viewers="2,3,4")
     shown = item()
     check("both", shown["children"][0]["label"] == "3 watching live, 2 waiting to be let in", shown)
@@ -1554,6 +1565,43 @@ def test_live(app):
     check("the link copies while a popover is open", live(clipboard=1) == link and popover() is None
           and state(claude) == "recording")
 
+    # The card that asks. Nobody clicks on what has just appeared.
+    def card():
+        return json.loads(live(card=1))
+
+    live(pretend=1)
+    check("nobody waits: no card", card()["names"] == [] and not card()["is_on_screen"], card())
+    live(pretend=1, door=3)
+    check("nor for people at the door", card()["names"] == [], card())
+    live(pretend=1, waiting="0,1,3,4,5", verified="1,")
+    asking = card()
+    check("five wait: three on a card, and how many more", len(asking["names"]) == 3 and asking["more"] == 2
+          and asking["verified"] == [False, True, False], asking)
+    check("it takes neither the keyboard nor the front", not asking["is_key"] and not asking["app_is_active"], asking)
+    check("it is at the top right", asking["gap_right"] == 0 and asking["gap_top"] == 0, asking)
+    if not frontmost() or "loginwindow" in frontmost():
+        print("  --   NOT VERIFIED, the screen is locked: the card is on screen")
+    else:
+        check("it is on screen", asking["is_on_screen"], asking)
+    live(**{"card-allow": 0})
+    check("a button that has just appeared does not count", card()["names"] == asking["names"], card())
+    time.sleep(0.8)
+    live(**{"card-allow": 0})
+    after = card()
+    check("but then: the next one moves up", after["names"][:2] == asking["names"][1:] and after["more"] == 1, after)
+    live(**{"card-deny": 0})
+    check("where a second click does not count", card()["names"] == after["names"], card())
+    on("viewers")
+    check("the open popover shows them instead", len(popover()) == 5 and card()["names"] == [], card())
+    on("viewers")
+    time.sleep(0.6)
+    check("closed without a decision: the card is back", popover() is None and len(card()["names"]) == 3, card())
+    live(pretend=1, waiting=2)
+    live(**{"card-dismiss": 1})
+    live(pretend=1, waiting=4)
+    check("closed: stays away, also for others", card()["names"] == [] and state(claude) == "recording"
+          and item()["children"][0]["label"].endswith("4 waiting to be let in"), card())
+
     # Stop has to work in every state, with one click.
     crowd = {"pretend": 1, "waiting": 3, "viewers": 12}
 
@@ -1567,7 +1615,7 @@ def test_live(app):
         "somebody waits": lambda: live(pretend=1, waiting=1),
         "a crowd": lambda: live(**crowd),
         "popover open": lambda: (live(**crowd), on("viewers"), popover() or 1 / 0),
-        "popover open, zone gone": lambda: (live(**crowd), on("viewers"), live(pretend=1)),
+        "popover open, everybody gone": lambda: (live(**crowd), on("viewers"), live(pretend=1)),
         "link just copied": lambda: (live(**crowd), on("link", wait=0.1)),
         "no relay": lambda: (live(pretend=1, relays=0), time.sleep(5.3)),
         "sharing stopped": lambda: live(pretend=1, relays=0, stopped=1),
@@ -1603,8 +1651,9 @@ def test_live(app):
     on("viewers", only="down", wait=0.2)
     live(pretend=1)
     click(20, only="up")
-    check("released after the zone has gone: nothing happens", state(claude) == "recording"
-          and popover() is None, item())
+    check("released after everybody has gone: does not stop", state(claude) == "recording"
+          and popover() == [], item())
+    on("viewers")
 
     # Stop Sharing and the switch, with the real session.
     live(real=1)
@@ -1616,7 +1665,7 @@ def test_live(app):
     time.sleep(6)
     shown = item()
     check("Stop Sharing closes the links, and no relay is missed", shown["open_links"] == []
-          and shown["children"][0]["label"] == "Copy live streaming link" and state(claude) == "recording"
+          and shown["children"][1]["label"] == "Copy live streaming link" and state(claude) == "recording"
           and popover() is None, shown)
     on("link")
     new = live(clipboard=1)

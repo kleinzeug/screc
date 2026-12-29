@@ -1,10 +1,14 @@
 // Finds the Mac over the relays, connects to it, and keeps trying as long as that makes
 // sense. Knows nothing about the page: `onState` is told what to show.
 //
-// States: connecting, waiting, offline, unreachable, full, live, reconnecting, ended,
+// It knocks without a name. The Mac then says that this visitor is at the door, and sends
+// tiny stills. Only `ask` bothers the person recording.
+//
+// States: connecting, door, waiting, offline, unreachable, full, live, reconnecting, ended,
 // removed, denied, replaced, blocked.
-import { createIdentity, deriveSecrets, maxWireLength, openEnvelope, sealEnvelope, toBase64URL } from './link.js';
+import { createIdentity, deriveSecrets, fromBase64URL, maxWireLength, openEnvelope, sealEnvelope, toBase64URL } from './link.js';
 import { exportPublic } from './hpke.js';
+import { stillLength } from './scene.js';
 import { createEvent, createKey, isGenuine, kind } from './nostr.js';
 import { relaysFor } from './relays.js';
 
@@ -15,21 +19,26 @@ const answerTime = 5 * seconds;        // the answer may have got lost
 const maxSeen = 500;
 const slowdownTime = 3.2 * seconds;    // the Mac takes one hello per 3 s
 const gatheringTime = 2 * seconds;
-const reminder = { waiting: 30 * seconds, offline: 60 * seconds, full: 30 * seconds, unreachable: 60 * seconds };
+// The Mac forgets whoever is silent for 90 s at the door, or for 150 s waiting.
+const reminder = { door: 45 * seconds, waiting: 30 * seconds, offline: 60 * seconds, full: 30 * seconds, unreachable: 60 * seconds };
 // States only the visitor can leave.
 const final = ['removed', 'denied', 'replaced', 'blocked'];
 
-const token = () => toBase64URL(crypto.getRandomValues(new Uint8Array(16)));
+export const token = () => toBase64URL(crypto.getRandomValues(new Uint8Array(16)));
 const sleep = time => new Promise(resolve => setTimeout(resolve, time));
 
 export class Session {
   state = '';
   name = '';
+  isVerified = false;    // the Mac has checked the name
   code = '';
   peer = null;
   onState = () => {};
   onTrack = () => {};
   onNotice = () => {};
+  onStill = () => {};      // { width, height, pixels }: of the real picture, and 32 × 18 in RGB565
+  onLoginFailed = () => {};
+  sendsStills = false;     // whether the Mac shows any before it lets somebody in
 
   #link; #secrets; #identity; #down;
   #relays = [];
@@ -37,6 +46,9 @@ export class Session {
   #id = null;            // of this attempt; the Mac's replies name it
   #proof = null;         // from the Mac, for the next hello: shows that this is no replay
   #greeting = null;      // the sealed hello, the same for every relay
+  #wish = null;          // { name } or { discord }, once the visitor has asked
+  #isAsking = false;     // what was sent last, for a repetition
+  #still = 0;            // number of the last one
   #answer = null;        // { nonce, wire }
   #channel = null;
   #timer = 0;            // the one thing to happen next
@@ -49,7 +61,8 @@ export class Session {
     session.#secrets = await deriveSecrets(link.secret);
     session.saved = await Identities.load(session.#secrets.up);
     session.#identity = session.saved.identity;
-    const key = await exportPublic(session.#identity.publicKey);
+    const key = session.key = await exportPublic(session.#identity.publicKey);
+    session.host = link.host;
     session.#down = await session.#secrets.down(key);
     session.code = await session.#secrets.code(key);
     addEventListener('pagehide', () => session.#say({ t: 'bye' }));
@@ -59,31 +72,45 @@ export class Session {
     return session;
   }
 
-  start(name) {
-    this.name = name;
-    this.#remember();
-    this.#attempt('connecting');
+  start() { this.#attempt('connecting'); }
+
+  // May I watch? With a name, or with a login that the Mac checks: { code, salt }.
+  // It stands until the page is closed, also for the next recording.
+  ask(wish) {
+    this.#wish = wish;
+    if (wish.name !== undefined) {
+      this.name = wish.name;
+      this.isVerified = false;
+      this.keep();
+    }
+    // Without a proof that is still good the next knock leads here again.
+    if (this.#proof) this.#ask(); else this.#hello();
   }
 
   rename(name) {
     this.name = name;
-    this.#remember();
+    if (this.#wish) this.#wish = { name };
+    this.keep();
     this.#say({ t: 'name', name });
+  }
+
+  // Forgets name, login and key. The next visit is that of a stranger.
+  async logOut() {
+    this.#say({ t: 'bye' });
+    this.#finish('replaced');
+    await Identities.remove(this.#secrets.up);
   }
 
   // How well it plays, once a second.
   report(stats) { this.#say({ t: 'stats', ...stats }); }
 
-  // Realtime or Quality, as chosen by the visitor. Null: as the Mac suggests.
-  get wantsQuality() { return this.saved.wantsQuality ?? null; }
-  set wantsQuality(value) {
-    this.saved.wantsQuality = value;
-    this.#remember();
-  }
-
-  #remember() {
-    Identities.save(this.#secrets.up,
-      { identity: this.#identity, name: this.name, watched: true, wantsQuality: this.wantsQuality });
+  // Resolves when it is stored. Also for whoever leaves the page to log in: they have to come
+  // back with the same key.
+  keep() {
+    this.saved.name = this.name;
+    this.saved.isVerified = this.isVerified;
+    return Identities.save(this.#secrets.up,
+      { identity: this.#identity, name: this.name, isVerified: this.isVerified });
   }
 
   #set(state) {
@@ -110,16 +137,29 @@ export class Session {
   #renew() {
     this.#id = token();
     this.#answer = this.#proof = null;
+    this.#still = 0;
   }
 
   #sealHello() {
-    return this.#seal({ t: 'hello', sid: this.#id, name: this.name, v: 1, ...(this.#proof && { hn: this.#proof }) });
+    return this.#seal({ t: 'hello', sid: this.#id, v: 1, ...(this.#proof && { hn: this.#proof }) });
+  }
+
+
+  async #ask() {
+    if (final.includes(this.state) || this.peer) return;
+    const id = this.#id;
+    this.#isAsking = true;
+    // No answer may also mean that the proof is too old: then a knock brings a new one.
+    this.#next(replyTime, () => this.#hello());
+    const request = await this.#seal({ t: 'ask', sid: id, hn: this.#proof, ...this.#wish });
+    if (id === this.#id && !this.peer) this.#relays.forEach(relay => relay.publish(request));
   }
 
   async #hello() {
     // Once an offer is there, the connection has its own reminders.
     if (final.includes(this.state) || this.peer) return;
     const id = this.#id;
+    this.#isAsking = false;
     this.#next(replyTime, () => this.#unanswered());
     const greeting = await this.#sealHello();
     if (id !== this.#id) return;
@@ -179,14 +219,57 @@ export class Session {
       message = JSON.parse(await openEnvelope(wire, this.#identity, this.#link.host, topic, this.#secrets));
     } catch { return; }
     if (!this.#isNew(wire) || message.sid !== this.#id || this.#isConnected) return;
+    // Anyone with the link can wrap an old message anew, which would end the attempt it
+    // belongs to. Proofs are never the same twice. The Mac does repeat its offers.
+    if (message.hn && message.t !== 'offer' && !this.#isNew(`${message.t} ${message.hn}`)) return;
     switch (message.t) {
-      case 'prove': this.#putOff(message.hn); this.#hello(); break;
-      case 'wait': this.#putOff(message.hn); this.#set('waiting'); this.#remind(); break;
-      case 'full': this.#putOff(); this.#set('full'); this.#remind(); break;
+      case 'prove':
+        // Also when the proof got too old for asking.
+        this.#putOff(message.hn);
+        if (this.#isAsking && this.#wish) this.#ask(); else this.#hello();
+        break;
+      case 'door':
+        this.#putOff(message.hn);
+        this.sendsStills = message.stills === true;
+        if (this.#wish) { this.#ask(); break; }
+        this.#set('door');
+        this.#remind();
+        break;
+      case 'wait':
+        this.#putOff(message.hn);
+        // Its code is used up. Another recording takes another login.
+        if (this.#wish?.discord) this.#wish = null;
+        if (typeof message.name === 'string') {
+          this.name = message.name;
+          this.isVerified = true;
+          this.keep();
+        }
+        this.#set('waiting');
+        this.#remind();
+        break;
+      case 'login':
+        this.#putOff(message.hn);
+        this.#wish = null;
+        this.onLoginFailed();
+        this.#set('door');
+        this.#remind();
+        break;
+      case 'still': this.#show(message); break;
+      case 'full': if (this.peer) return; this.#putOff(); this.#set('full'); this.#remind(); break;
       case 'denied': this.#finish('denied'); break;
-      case 'slowdown': if (!this.peer) this.#next(slowdownTime, () => this.#hello()); break;
+      case 'slowdown': if (!this.peer) this.#next(slowdownTime, () => this.#isAsking && this.#wish ? this.#ask() : this.#hello()); break;
       case 'offer': this.#connect(message); break;
     }
+  }
+
+  // They may overtake each other.
+  #show({ n, w, h, p }) {
+    if (![n, w, h].every(Number.isSafeInteger) || n <= this.#still || w < 1 || h < 1) return;
+    let pixels;
+    try { pixels = fromBase64URL(p); } catch { return; }
+    if (pixels.length !== stillLength) return;
+    this.#still = n;
+    this.onStill({ width: w, height: h, pixels });
   }
 
   // Only what could be opened is remembered, so strangers cannot fill it up. Every relay
@@ -402,7 +485,7 @@ class Relay {
 // One key per link, so that nobody can recognise a visitor from one link to another. The
 // private key stays in the browser's store and cannot be read, only used. Filed under a
 // value derived from the link, not under the link itself.
-const Identities = {
+export const Identities = {
   async store(mode) {
     const request = indexedDB.open('screc-live', 1);
     request.onupgradeneeded = () => request.result.createObjectStore('links');
@@ -413,10 +496,13 @@ const Identities = {
       const saved = await done((await this.store('readonly')).get(id));
       if (saved) return saved;
     } catch { /* some private windows have no store: then it is good for this visit */ }
-    return { identity: await createIdentity(), name: '', watched: false };
+    return { identity: await createIdentity(), name: '', isVerified: false };
   },
   async save(id, entry) {
     try { await done((await this.store('readwrite')).put(entry, id)); } catch { /* as above */ }
+  },
+  async remove(id) {
+    try { await done((await this.store('readwrite')).delete(id)); } catch { /* as above */ }
   },
 };
 

@@ -14,7 +14,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 const viewer = window.viewer = {
   started: performance.now(), states: [], notices: [], frames: [], beeps: [], offers: 0, code: '',
-  state: '', pc: null, firstPicture: null,
+  stills: [], doors: [], state: '', pc: null, firstPicture: null,
 };
 observe(viewer, video);
 const setState = state => { viewer.state = state; viewer.states.push(state); };
@@ -51,7 +51,11 @@ async function main() {
   };
   let proof = null;
   const hello = () => viewer.pc?.connectionState === 'connected' ? null
-    : send({ t: 'hello', sid: session, name: options.get('name') ?? 'Test', v: 1, ...(proof && { hn: proof }) });
+    : send({ t: 'hello', sid: session, v: 1, ...(proof && { hn: proof }) });
+  // `discord` is a code, as Discord's login page would have given it to us.
+  const ask = () => send({ t: 'ask', sid: session, hn: proof, ...(options.has('discord')
+    ? { discord: { code: viewer.login ?? options.get('discord'), salt: 'salt' } } : { name: options.get('name') ?? 'Test' }) });
+  viewer.ask = ask;
   viewer.hello = hello;
   viewer.say = message => viewer.channel.send(JSON.stringify(message));
 
@@ -78,7 +82,10 @@ async function main() {
         proof = message.hn ?? proof;
         // The Mac wants to know that this is no replay.
         if (message.t === 'prove') { hello(); return; }
+        if (message.t === 'still') { viewer.stills.push({ ...message, at: performance.now() }); return; }
+        if (message.t === 'wait') viewer.verified = message.name ?? null;
         setState(message.t);
+        if (message.t === 'door') { viewer.doors.push(message); if (!options.has('knock')) ask(); }
         // At most one hello per 3 s; reloading quickly gets there.
         if (message.t === 'slowdown') setTimeout(hello, 3200);
         return;

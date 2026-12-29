@@ -1,5 +1,8 @@
 # Live streaming over WebRTC
 
+**Changed since:** who may watch, the messages before the offer, remembered visitors, the first
+kick on a recording link and Realtime/Quality are now as in [live-viewer-page.md](live-viewer-page.md).
+
 Status: decisions made (interview 2026-12-29); design, spikes and implementation
 plan done the same night (below). The user approved implementation on 2026-12-29: directly after the design,
 on branch `feature/streaming-and-agents`, not merged to `main` until they reviewed it.
@@ -426,8 +429,7 @@ another network or asking the host to add a TURN server) / `browser not supporte
 |---|---|---|
 | Relay operator | See both sides' IP addresses and that they exchange messages; recognise them as screc users (browsers send `Origin: https://screc.app`, and the event kind is distinctive); times and sizes; follow a permanent link over time by its topic; drop or delay messages | Read names, addresses inside messages or media; impersonate anyone; learn the link |
 | Anyone else subscribed to a relay | See random-looking topics, times and sizes of all screc events | See IP addresses, or anything above |
-| Holder of a permanent link | Ask for approval, see that something is being recorded (a `prove` answer), flood up to the limits, send other visitors' messages again | Watch, learn the Mac's address, impersonate the Mac or another visitor, read their messages, disconnect anybody or change a name by replaying |
-| Holder of a per-recording link | Watch until it ends or they are kicked; pass the link on; with many keys, slow down others who are connecting | Come back unapproved once anyone has been kicked, also not with a second browser that is not watching at that moment; watch without being shown; take places without being shown |
+| Holder of either link | Ask for approval; see that something is being recorded, and stills of at most 32 × 18 pixels, unless switched off; flood up to the limits, fill the waiting list with keys of their own; send other visitors' messages again; with much computing, ask under another visitor's code | Watch or learn the Mac's address before Allow, impersonate the Mac or another visitor, read their messages, disconnect anybody or change a name by replaying |
 | Allowed viewer | Record what they see; learn the Mac's IP; learn TURN credentials if shared | See other viewers' names or addresses |
 | STUN / TURN operator | See IP addresses; TURN also sees encrypted traffic | Decrypt media |
 | Whoever controls screc.app (GitHub, DNS, repo access) | Serve a changed page that steals keys from the links opened on it | Decrypt streams opened before |

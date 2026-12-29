@@ -25,6 +25,7 @@ extension AgentController {
         look.saveFeedback = value("state") == "saved" ? .saved : nil
         look.zones = StatusZones(
             viewers: Int(value("viewers") ?? "") ?? 0, waiting: Int(value("waiting") ?? "") ?? 0,
+            atDoor: Int(value("door") ?? "") ?? 0,
             link: value("link").flatMap { ["ready": .ready, "copied": .copied, "unreachable": .unreachable][$0] },
             agent: value("agent").flatMap { ["watching": .watching, "question": .question][$0] })
         if look.zones.agent == .watching { look.watching = ["Claude Code"] }
@@ -198,13 +199,21 @@ extension AgentController {
         var status = LiveStatus()
         status.relays = Int(value("relays") ?? "") ?? 1
         status.openLinks = value("stopped") != nil ? [] : [.permanent, .recording]
+        status.knocking = Int(value("door") ?? "") ?? 0
+        // Those named in `verified` have an account.
+        let verified = Set(chosen("verified", from: 0))
+        func account(_ index: Int) -> LiveAccount? {
+            verified.contains(index) ? .init(id: "\(index)", name: Self.visitors[index].1) : nil
+        }
         status.waiting = chosen("waiting", from: 0).map {
-            .init(visitor: Self.visitors[$0].0, name: Self.visitors[$0].1, code: Self.visitors[$0].2)
+            .init(visitor: Self.visitors[$0].0, name: Self.visitors[$0].1, code: Self.visitors[$0].2,
+                  account: account($0))
         }
         let now = ProcessInfo.processInfo.systemUptime
         status.viewers = chosen("viewers", from: status.waiting.count).map {
             .init(peer: $0, visitor: Self.visitors[$0].0, name: Self.visitors[$0].1,
-                  code: Self.visitors[$0].2, since: now - 75 - Double($0) * 1300, tier: .full)
+                  code: Self.visitors[$0].2, since: now - 75 - Double($0) * 1300, tier: .full,
+                  account: account($0))
         }
         return status
     }
@@ -222,10 +231,38 @@ extension AgentController {
             list.update(later, at: 10.1)
         }
         let content = ViewersPopoverContent(
-            rows: list.rows, isPermanentLinkOpen: status.openLinks.contains(.permanent),
-            isSharing: !status.openLinks.isEmpty, perform: { _ in })
+            rows: list.rows, atDoor: status.knocking,
+            isPermanentLinkOpen: status.openLinks.contains(.permanent), isSharing: !status.openLinks.isEmpty, perform: { _ in })
         let size = NSHostingView(rootView: content).fittingSize
         return png(content, size: size, isDark: isDark)
+    }
+
+    /// The card that asks whether to let people in.
+    func renderRequests(_ value: (String) -> String?, isDark: Bool) -> AgentHTTPResponse {
+        var requests = LiveRequests()
+        requests.update(pretend(value).waiting, at: 0)
+        let content = LiveRequestCardContent(requests: requests.visible, more: requests.more, perform: { _ in })
+        let size = NSHostingView(rootView: content).fittingSize
+        return png(content, size: size, isDark: isDark)
+    }
+
+    /// The card as it is on screen.
+    private func requestCard(_ card: LiveRequestCard) -> AgentJSON {
+        let panel = card.debugPanel, requests = card.debugRequests
+        let screen = NSScreen.screens.first?.visibleFrame ?? .zero
+        let info = panel.flatMap {
+            CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID($0.windowNumber)) as? [[String: Any]]
+        }?.first
+        var fields: [String: AgentJSON] = [:]
+        fields["is_on_screen"] = .bool(info?[kCGWindowIsOnscreen as String] as? Bool ?? false)
+        fields["is_key"] = .bool(panel?.isKeyWindow ?? false)
+        fields["app_is_active"] = .bool(NSApp.isActive)
+        fields["gap_right"] = .double(Double(screen.maxX - (panel?.frame.maxX ?? 0)))
+        fields["gap_top"] = .double(Double(screen.maxY - (panel?.frame.maxY ?? 0)))
+        fields["names"] = .array(requests.visible.map { .string($0.name) })
+        fields["verified"] = .array(requests.visible.map { .bool($0.account != nil) })
+        fields["more"] = .int(requests.more)
+        return .object(fields)
     }
 
     /// The section in Settings, or the licences.
@@ -253,15 +290,15 @@ extension AgentController {
         }
         if value("clear") != nil { Clipboard.copy("") }
         if let count = value("remember").flatMap({ Int($0) }) {
-            debugStatusItem?.live?.debugRemember(Dictionary(uniqueKeysWithValues:
-                Self.visitors.prefix(count).map { ($0.0.key, $0.1) }))
+            debugStatusItem?.live?.debugAllow(Dictionary(uniqueKeysWithValues:
+                Self.visitors.prefix(count).enumerated().map { ("\($0)", $1.1) }))
         }
         if value("remembered") != nil {
-            return .text(200, (debugStatusItem?.live?.rememberedVisitors ?? [])
+            return .text(200, (debugStatusItem?.live?.allowedAccounts ?? [])
                 .map { $0.name }.joined(separator: "|"))
         }
         if value("forget") != nil {
-            debugStatusItem?.live.map { live in live.rememberedVisitors.first.map { live.forget($0.key) } }
+            debugStatusItem?.live.map { live in live.allowedAccounts.first.map { live.forget(account: $0.id) } }
         }
         if let host = value("turn") {
             debugStatusItem?.live?.setTURN(host.isEmpty ? nil : .init(
@@ -275,6 +312,16 @@ extension AgentController {
         if value("pretend") != nil { live.debugStatus = pretend(value) }
         if value("real") != nil { live.debugStatus = nil }
         if let visitor = visitor("allow") { live.perform(.allow(visitor)) }
+        if let visitor = visitor("allow-always") { live.perform(.allowAlways(visitor)) }
+        if value("card") != nil { return .text(200, requestCard(live.debugCard).text) }
+        for (name, decision) in [("card-allow", LiveRequestCard.Decision.allow), ("card-deny", .deny),
+                                 ("card-always", .allowAlways)] {
+            let visible = live.debugCard.debugRequests.visible
+            if let index = value(name).flatMap({ Int($0) }), visible.indices.contains(index) {
+                live.debugCard.perform(.decide(visible[index].visitor, decision))
+            }
+        }
+        if value("card-dismiss") != nil { live.debugCard.perform(.dismiss) }
         if let visitor = visitor("deny") { live.perform(.deny(visitor)) }
         if let visitor = visitor("kick") { live.perform(.kick(visitor)) }
         switch value("copy") {

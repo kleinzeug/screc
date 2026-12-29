@@ -16,6 +16,7 @@ export class Relay {
   copies = 1;            // how often each event is passed on
   drop = () => false;    // (event) => whether to lose it
   maxAge = Infinity;     // refuse events whose clock is off by more seconds than this
+  patch = {};            // file of docs/live to what is changed in it: [from, to]
   skew = 0;              // its own clock is off by this many seconds, also in its web server
   // What was seen.
   events = [];
@@ -58,7 +59,7 @@ export class Relay {
   async #serve(request, response) {
     if (this.skew) response.setHeader('Date', new Date(Date.now() + this.skew * 1000).toUTCString());
     const [, folder, ...rest] = normalize(new URL(request.url, 'http://x').pathname).split('/');
-    const path = rest.join('/');
+    const path = rest.join('/') || 'index.html';
     try {
       if (!folders[folder]) throw new Error('not here');
       let body = await readFile(join(folders[folder], path));
@@ -66,6 +67,7 @@ export class Relay {
         body = `export const relays = ${JSON.stringify(this.urls.map(url => ({ url, current: true })))};
 export const relaysFor = () => relays.map(relay => relay.url);\n`;
       }
+      if (folder === 'live' && this.patch[path]) body = body.toString().replace(...this.patch[path]);
       // Both pages name their relays in the policy.
       if (path === 'index.html') body = body.toString().replace(/__RELAYS__|wss:\/\/[^;"]+/, this.urls.join(' '));
       response.writeHead(200, { 'Content-Type': types[extname(path)] ?? 'application/octet-stream', 'Cache-Control': 'no-store' });

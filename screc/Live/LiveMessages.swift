@@ -32,10 +32,48 @@ struct LiveToken: Hashable, Codable, Sendable {
     }
 }
 
+/// A login with Discord as the page passes it on: a code that is good for one use, and
+/// what ties it to this Mac and this visitor.
+struct LiveLogin: Hashable, Sendable {
+    let code: String
+    let salt: String
+
+    static let maxLength = 256
+
+    init?(code: String, salt: String) {
+        func isPlain(_ text: String) -> Bool {
+            (1...Self.maxLength).contains(text.utf8.count) && text.utf8.allSatisfy {
+                switch $0 {
+                case UInt8(ascii: "a")...UInt8(ascii: "z"), UInt8(ascii: "A")...UInt8(ascii: "Z"),
+                     UInt8(ascii: "0")...UInt8(ascii: "9"), UInt8(ascii: "-"), UInt8(ascii: "_"): true
+                default: false
+                }
+            }
+        }
+        guard isPlain(code), isPlain(salt) else { return nil }
+        self.code = code
+        self.salt = salt
+    }
+}
+
+/// Whom Discord says a visitor is. The id stays the same, the name may change.
+struct LiveAccount: Hashable, Sendable {
+    let id: String
+    let name: String
+}
+
 /// From a visitor to the Mac, through the relays.
 enum VisitorMessage: Equatable, Sendable {
-    /// `proof` is the one the Mac sent last, if any.
-    case hello(session: LiveToken, name: String, proof: LiveToken?)
+    enum Introduction: Equatable, Sendable {
+        /// Chosen freely, and empty if they left it out.
+        case name(String)
+        case discord(LiveLogin)
+    }
+
+    /// Knocks. `proof` is the one the Mac sent last, if any.
+    case hello(session: LiveToken, proof: LiveToken?)
+    /// Wants to be let in.
+    case ask(session: LiveToken, proof: LiveToken?, as: Introduction)
     case answer(session: LiveToken, nonce: LiveToken, sdp: String)
 
     static let maxDescriptionLength = 16 * 1024
@@ -48,12 +86,22 @@ enum VisitorMessage: Equatable, Sendable {
             let name: String?
             let hn: LiveToken?
             let sdp: String?
+            let discord: Login?
+            struct Login: Decodable { let code: String, salt: String }
         }
         guard let fields = try? JSONDecoder().decode(Fields.self, from: json) else { return nil }
         switch fields.t {
         case "hello":
-            self = .hello(session: fields.sid, name: VisitorName.cleaned(fields.name ?? ""),
-                          proof: fields.hn)
+            self = .hello(session: fields.sid, proof: fields.hn)
+        case "ask":
+            if let discord = fields.discord {
+                guard let login = LiveLogin(code: discord.code, salt: discord.salt) else { return nil }
+                self = .ask(session: fields.sid, proof: fields.hn, as: .discord(login))
+            } else {
+                guard let name = fields.name else { return nil }
+                self = .ask(session: fields.sid, proof: fields.hn,
+                            as: .name(VisitorName.cleaned(name)))
+            }
         case "answer":
             guard let nonce = fields.hn, let sdp = fields.sdp,
                   sdp.utf8.count <= Self.maxDescriptionLength else { return nil }
@@ -69,8 +117,14 @@ enum VisitorMessage: Equatable, Sendable {
 enum HostMessage: Equatable, Sendable {
     /// Say hello again with this proof: anybody could have sent the first one again.
     case prove(session: LiveToken, proof: LiveToken)
-    /// The user has been asked. The proof is for the next hello.
-    case wait(session: LiveToken, proof: LiveToken)
+    /// Nobody has been asked yet; the visitor may. The proof is for that and for the next
+    /// hello. `stills`: whether a blurred preview will come.
+    case door(session: LiveToken, proof: LiveToken, stills: Bool)
+    case still(session: LiveToken, number: Int, LiveStill)
+    /// The user has been asked. `name` is the verified one, if there is one.
+    case wait(session: LiveToken, proof: LiveToken, name: String?)
+    /// The login did not work.
+    case login(session: LiveToken, proof: LiveToken)
     case full(session: LiveToken)
     case denied(session: LiveToken)
     case slowdown(session: LiveToken)
@@ -83,10 +137,23 @@ enum HostMessage: Equatable, Sendable {
             var hn: LiveToken?
             var sdp: String?
             var ice: [LiveICEServer]?
+            var stills: Bool?
+            var name: String?
+            var n: Int?
+            var w: Int?
+            var h: Int?
+            var p: String?
         }
         let fields = switch self {
         case .prove(let session, let proof): Fields(t: "prove", sid: session, hn: proof)
-        case .wait(let session, let proof): Fields(t: "wait", sid: session, hn: proof)
+        case .door(let session, let proof, let stills):
+            Fields(t: "door", sid: session, hn: proof, stills: stills)
+        case .still(let session, let number, let still):
+            Fields(t: "still", sid: session, n: number, w: still.width, h: still.height,
+                   p: Base64URL.encode(still.pixels))
+        case .wait(let session, let proof, let name):
+            Fields(t: "wait", sid: session, hn: proof, name: name)
+        case .login(let session, let proof): Fields(t: "login", sid: session, hn: proof)
         case .full(let session): Fields(t: "full", sid: session)
         case .denied(let session): Fields(t: "denied", sid: session)
         case .slowdown(let session): Fields(t: "slowdown", sid: session)
@@ -104,8 +171,6 @@ enum HostNotice: Equatable, Sendable {
     case slow(Bool)
     /// How many are watching.
     case viewers(Int)
-    /// How to play until the viewer chooses: smoothly and seconds behind, or in realtime.
-    case quality(Bool)
     /// The last message, saying why.
     case ended, kicked, replaced, full
 
@@ -115,7 +180,6 @@ enum HostNotice: Equatable, Sendable {
         case .resumed: #"{"t":"resumed"}"#
         case .slow(let isSlow): #"{"t":"slow","on":\#(isSlow)}"#
         case .viewers(let count): #"{"t":"viewers","n":\#(count)}"#
-        case .quality(let isOn): #"{"t":"quality","on":\#(isOn)}"#
         case .ended: #"{"t":"ended"}"#
         case .kicked: #"{"t":"kicked"}"#
         case .replaced: #"{"t":"replaced"}"#
@@ -152,6 +216,18 @@ enum ViewerNotice: Equatable, Sendable {
         default: return nil
         }
     }
+}
+
+/// The recording's picture, so small that nothing can be read in it.
+struct LiveStill: Equatable, Sendable {
+    static let columns = 32, rows = 18
+    /// Always as long, so that the length of a message says nothing.
+    static let byteCount = 2 * columns * rows
+
+    /// Of the real picture.
+    let width: Int, height: Int
+    /// RGB565, big-endian, row by row from the top. Squeezed to this shape.
+    let pixels: Data
 }
 
 /// A TURN server for the viewer, in the form browsers take.

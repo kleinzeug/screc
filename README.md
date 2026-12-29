@@ -59,8 +59,8 @@ far turns up in Recent Recordings, marked "recovered", at the next launch.
 
 **Live streaming** (off by default) lets people watch a recording in their browser
 while it runs. The link button in the menu bar copies a link for this recording;
-the permanent link works for all of them, and you let each new person in once. The
-menu bar shows who is watching or waiting. Picture and sound go straight from your
+the permanent link works for all of them. Everyone has to ask, and sees no more than a
+blurred preview until you let them in. The menu bar shows who is watching or waiting. Picture and sound go straight from your
 Mac to the viewers, encrypted. Public servers help both sides find each other; they
 see internet addresses, not your screen. How it works:
 [plans/live-streaming.md](plans/live-streaming.md).

@@ -16,11 +16,13 @@ final class StatusZonesTests: XCTestCase {
     }
 
     func testWhatIsShownInEveryState() {
-        XCTAssertEqual(order(.init(link: .ready)), [.link])
-        XCTAssertEqual(order(.init(link: .copied)), [.link])
-        XCTAssertEqual(order(.init(link: .unreachable)), [.link])
+        XCTAssertEqual(order(.init(link: .ready)), [.viewers, .link], "also with nobody")
+        XCTAssertEqual(order(.init(link: .copied)), [.viewers, .link])
+        XCTAssertEqual(order(.init(link: .unreachable)), [.viewers, .link])
         XCTAssertEqual(order(.init(viewers: 2, link: .ready)), [.viewers, .link])
         XCTAssertEqual(order(.init(waiting: 1, link: .ready)), [.viewers, .link])
+        XCTAssertEqual(order(.init(atDoor: 1, link: .ready)), [.viewers, .link])
+        XCTAssertEqual(order(.init(viewers: 2, waiting: 1)), [], "not without a stream")
         XCTAssertEqual(order(.init(agent: .watching)), [.agent])
         XCTAssertEqual(order(.init(agent: .question)), [.agent])
         XCTAssertEqual(order(.init(viewers: 2, waiting: 1, link: .ready, agent: .watching)),
@@ -57,6 +59,8 @@ final class StatusZonesTests: XCTestCase {
             Zones(viewers: $0, waiting: $0, link: .ready).width
         }
         XCTAssertEqual(Set(widths).count, 1)
+        XCTAssertEqual(Zones(waiting: 1, link: .ready).width, Zones(waiting: 2, atDoor: 3, link: .ready).width)
+        XCTAssertEqual(Zones(waiting: 1, link: .ready).width, Zones(atDoor: 1, link: .ready).width)
         XCTAssertEqual(Zones.number(100), "99")
         XCTAssertEqual(Zones(link: .ready).width, Zones(link: .copied).width)
         XCTAssertEqual(Zones(agent: .question).width, Zones(agent: .watching).width)
@@ -92,10 +96,11 @@ final class StatusZonesTests: XCTestCase {
             zones.zone(at: try XCTUnwrap(Zones.place(of: click, pointer: pointer, in: window)).x,
                        start: 10)
         }
-        XCTAssertEqual(try zone(centre, NSPoint(x: 1723.92, y: 1430.17)), .link)
+        XCTAssertEqual(try zone(centre, NSPoint(x: 1723.92, y: 1430.17)), .viewers)
+        XCTAssertEqual(try zone(centre, NSPoint(x: 1740, y: 1430.17)), .link)
         XCTAssertEqual(try zone(centre, NSPoint(x: 1804.19, y: 1428.06)), .main)
-        XCTAssertEqual(try zone(centre, NSPoint(x: 1723.92, y: 1441)), .link, "the top of the screen")
-        XCTAssertEqual(try zone(NSPoint(x: 20, y: 16.5), NSPoint(x: 1804, y: 1428)), .link,
+        XCTAssertEqual(try zone(centre, NSPoint(x: 1740, y: 1441)), .link, "the top of the screen")
+        XCTAssertEqual(try zone(NSPoint(x: 40, y: 16.5), NSPoint(x: 1804, y: 1428)), .link,
                        "older systems say where it was")
         XCTAssertNil(Zones.place(of: centre, pointer: NSPoint(x: 900, y: 500), in: window),
                      "not a click of the mouse")

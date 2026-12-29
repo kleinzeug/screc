@@ -268,7 +268,7 @@ OPTIONAL PERMISSIONS, requested only when the user turns the feature on:
 
 NEW: LIVE STREAMING (Settings > Live Streaming, OFF by default)
 Lets people watch a recording in their browser while it runs.
-To test: switch it on, start a recording, click the link symbol in the menu-bar item, and open the copied link in a browser. Click "Watch". It plays with sound. The eye symbol lists the viewers, with Kick and Stop Sharing. macOS may ask for Local Network access when the viewer is in the same network.
+To test: switch it on, start a recording, click the link symbol in the menu-bar item, and open the copied link in a browser. Enter a name, click "Ask to watch", and click Allow on the card that screc shows. It plays with sound. The audience symbol lists the viewers, with Kick and Stop Sharing. macOS may ask for Local Network access when the viewer is in the same network.
 Network use, only while this is on AND a recording runs:
 • Public relay servers (Nostr) pass on encrypted connection messages.
 • A STUN server of Cloudflare tells the Mac its internet address.

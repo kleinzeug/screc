@@ -9,8 +9,8 @@ final class LiveController: ObservableObject {
     @Published private(set) var isEnabled = Prefs.liveStreamingEnabled { didSet { onChange?() } }
     /// Of the recording in progress, nil without one.
     @Published private(set) var status: LiveStatus? { didSet { onChange?() } }
-    /// Approved on the permanent link, by name.
-    @Published private(set) var remembered: [VisitorKey: String] = [:]
+    /// Discord accounts that need not ask, by id, with their names.
+    @Published private(set) var alwaysAllowed: [String: String] = [:]
 
     /// The switch or the status is another now. For the status item.
     var onChange: (() -> Void)?
@@ -29,7 +29,7 @@ final class LiveController: ObservableObject {
         phaseObserver = state.$phase.sink { [weak self] phase in
             if phase != .recording { self?.end() }
         }
-        if isEnabled { remembered = store.remembered }
+        if isEnabled { alwaysAllowed = store.contents.alwaysAllowed }
     }
 
     // MARK: The switch
@@ -39,7 +39,7 @@ final class LiveController: ObservableObject {
         UserDefaults.standard.set(isEnabled, forKey: DefaultsKey.liveStreamingEnabled)
         self.isEnabled = isEnabled
         if isEnabled {
-            remembered = store.remembered
+            alwaysAllowed = store.contents.alwaysAllowed
             begin()
         } else {
             end()
@@ -57,53 +57,57 @@ final class LiveController: ObservableObject {
 
     func resetPermanentLink() {
         guard isEnabled else { return }
+        // Not as an argument: without a session it would not be evaluated.
         let new = store.resetLink()
-        remembered = [:]
         session?.resetPermanentLink(to: new)
     }
 
     // MARK: Viewers
 
-    // Who is approved is decided and saved here, at once. The session might be over before
+    // Who need not ask is decided and saved here, at once. The session might be over before
     // it could report back, and the next one would let in somebody who was just kicked.
 
-    func allow(_ visitor: LiveProtocol.Visitor) {
-        if visitor.link == .permanent,
-           let name = status?.waiting.first(where: { $0.visitor == visitor })?.name {
-            remember { $0[visitor.key] = name }
+    /// `always`: also in future, if their account is verified.
+    func allow(_ visitor: LiveProtocol.Visitor, always: Bool = false) {
+        if always, let account = status?.waiting.first(where: { $0.visitor == visitor })?.account {
+            changeAllowed { $0[account.id] = account.name }
         }
-        session?.allow(visitor)
+        session?.allow(visitor, always: always)
     }
 
     func deny(_ visitor: LiveProtocol.Visitor) { session?.deny(visitor) }
 
-    func kick(_ visitor: LiveProtocol.Visitor) {
-        if visitor.link == .permanent { remember { $0[visitor.key] = nil } }
+    /// `account`: theirs, if known. They may have left since.
+    func kick(_ visitor: LiveProtocol.Visitor, account: LiveAccount?) {
+        if let account {
+            changeAllowed { $0[account.id] = nil }
+        }
         session?.kick(visitor)
     }
 
-    private func remember(_ change: (inout [VisitorKey: String]) -> Void) {
-        change(&remembered)
-        store.remember(remembered)
+    private func changeAllowed(_ change: (inout [String: String]) -> Void) {
+        change(&alwaysAllowed)
+        store.update { [alwaysAllowed] in $0.alwaysAllowed = alwaysAllowed }
     }
 
     /// Disconnects everyone. Nobody gets in again before the next recording, except
     /// through a new link for this one.
     func stopSharing() { session?.stopSharing() }
 
-    /// Approved on the permanent link, by name, with the codes they see on their page.
-    var rememberedVisitors: [(key: VisitorKey, name: String, code: String)] {
-        guard !remembered.isEmpty else { return [] }
-        let secrets = store.permanentLink().secrets
-        return remembered.map { ($0.key, $0.value, secrets.code($0.key)) }
-            .sorted { ($0.name.lowercased(), $0.code) < ($1.name.lowercased(), $1.code) }
+    /// The accounts that need not ask, by name.
+    var allowedAccounts: [LiveAccount] {
+        alwaysAllowed.map { LiveAccount(id: $0.key, name: $0.value) }
+            .sorted { ($0.name.lowercased(), $0.id) < ($1.name.lowercased(), $1.id) }
     }
 
     /// They have to ask again next time.
-    func forget(_ key: VisitorKey) {
-        remember { $0[key] = nil }
-        session?.forget(key)
+    func forget(account: String) {
+        changeAllowed { $0[account] = nil }
+        session?.forget(account: account)
     }
+
+    /// Whether a window that is shown now stays out of the recording.
+    var ownWindowsExcluded: Bool? { state.ownWindowsExcluded }
 
     func setViewerLimit(_ limit: Int) {
         UserDefaults.standard.set(limit, forKey: DefaultsKey.liveViewerLimit)
@@ -127,9 +131,9 @@ final class LiveController: ObservableObject {
         if engine.capturesSystemAudio { gains[.systemAudio] = 1 }
         if engine.capturesMic { gains[.microphone] = Float(Prefs.micGain) }
         var configuration = LiveSession.Configuration(
-            permanentLink: store.permanentLink(), remembered: store.remembered,
+            permanentLink: store.permanentLink(), alwaysAllowed: alwaysAllowed,
             viewerLimit: Prefs.liveViewerLimit,
-            startsInQuality: { Prefs.liveStartsInQuality },
+            showsStills: { Prefs.liveShowsStills },
             format: .init(
                 fps: config.maxFPS, bitrate: config.encodedVideoBitrate,
                 gains: gains, audioChannels: config.audioChannels))
@@ -146,11 +150,11 @@ final class LiveController: ObservableObject {
         status = LiveStatus()
         session = LiveSession(
             source: engine, configuration: configuration,
-            onRenamed: { [weak self] key, name in
+            onRenamed: { [weak self] account in
                 Task { @MainActor in
-                    // Also when the recording is over. A reset link has other keys.
-                    guard let self, self.remembered[key] != nil else { return }
-                    self.remember { $0[key] = name }
+                    // Also when the recording is over.
+                    guard let self, self.alwaysAllowed[account.id] != nil else { return }
+                    self.changeAllowed { $0[account.id] = account.name }
                 }
             },
             onStatus: { [weak self, latest = Latest<LiveStatus>()] status in
@@ -179,10 +183,7 @@ final class LiveController: ObservableObject {
 
     #if DEBUG
     /// As if they had been let in.
-    func debugRemember(_ visitors: [VisitorKey: String]) {
-        remembered = visitors
-        store.remember(visitors)
-    }
+    func debugAllow(_ accounts: [String: String]) { changeAllowed { $0 = accounts } }
     #endif
 }
 

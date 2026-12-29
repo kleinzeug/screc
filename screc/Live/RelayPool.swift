@@ -30,7 +30,7 @@ final class RelayPool: @unchecked Sendable {
 
     private let queue: DispatchQueue
     private let timing: Timing
-    private let onMessage: @Sendable (_ topic: String, _ content: String) -> Void
+    private let onMessage: @Sendable (_ topic: String, _ content: String, _ relay: Int) -> Void
     private let onConnections: @Sendable (Int) -> Void
     private let session: URLSession
     private let delegate: SocketDelegate
@@ -45,10 +45,10 @@ final class RelayPool: @unchecked Sendable {
     private let now: @Sendable () -> Date
     private var isStopped = false
 
-    /// `onMessage` and `onConnections`, which reports how many relays work, run on `queue`.
+    /// `onMessage`, with the number of the relay that was first, and `onConnections`, which reports how many relays work, run on `queue`.
     init(urls: [String], queue: DispatchQueue, timing: Timing = Timing(),
          now: @escaping @Sendable () -> Date = { Date() },
-         onMessage: @escaping @Sendable (String, String) -> Void,
+         onMessage: @escaping @Sendable (String, String, Int) -> Void,
          onConnections: @escaping @Sendable (Int) -> Void) {
         self.queue = queue
         self.timing = timing
@@ -64,7 +64,8 @@ final class RelayPool: @unchecked Sendable {
         operations.underlyingQueue = queue
         session = URLSession(configuration: configuration, delegate: delegate,
                              delegateQueue: operations)
-        relays = urls.compactMap { URL(string: $0) }.map { Relay(url: $0, pool: self) }
+        relays = urls.compactMap { URL(string: $0) }.enumerated()
+            .map { Relay(url: $1, number: $0, pool: self) }
     }
 
     deinit { stop() }
@@ -78,8 +79,18 @@ final class RelayPool: @unchecked Sendable {
         }
     }
 
-    func publish(topic: String, content: String) {
-        relays.forEach { $0.publish(.init(topic: topic, content: content, time: Self.uptime)) }
+    /// `isFirst`: goes before everything else that has to wait, and makes the rest for the
+    /// same topic pointless.
+    func publish(topic: String, content: String, isFirst: Bool = false) {
+        let message = Relay.Message(topic: topic, content: content, time: Self.uptime, isFirst: isFirst)
+        relays.forEach { $0.publish(message) }
+    }
+
+    /// Something that can be left out, to one relay only. False if it has more important
+    /// things to do: some of its allowance is kept for those.
+    func publishIfIdle(topic: String, content: String, relay: Int) -> Bool {
+        guard relays.indices.contains(relay) else { return false }
+        return relays[relay].publishIfIdle(.init(topic: topic, content: content, time: Self.uptime))
     }
 
     func stop() {
@@ -93,7 +104,7 @@ final class RelayPool: @unchecked Sendable {
 
     fileprivate static var uptime: Double { ProcessInfo.processInfo.systemUptime }
 
-    fileprivate func received(_ event: NostrEvent) {
+    fileprivate func received(_ event: NostrEvent, from relay: Int) {
         guard !isStopped, let topic = event.topic, topics.contains(topic),
               event.content.utf8.count <= LiveSecrets.maxWireLength, event.isGenuine else { return }
         let digest = Data(SHA256.hash(data: Data(event.content.utf8)))
@@ -103,7 +114,7 @@ final class RelayPool: @unchecked Sendable {
             for old in seenOrder.prefix(Self.maxSeen / 2) { seen.remove(old) }
             seenOrder.removeFirst(Self.maxSeen / 2)
         }
-        onMessage(topic, event.content)
+        onMessage(topic, event.content, relay)
     }
 
     fileprivate func connectionsChanged() {
@@ -119,10 +130,12 @@ final class RelayPool: @unchecked Sendable {
     private final class Relay: @unchecked Sendable {
         struct Message {
             let topic: String, content: String, time: Double
+            var isFirst = false
             var isRetry = false
         }
 
         private let url: URL
+        private let number: Int
         /// Alive as long as `task` is set: the pool only goes away after `stop`.
         private unowned let pool: RelayPool
         private var task: URLSessionWebSocketTask?
@@ -142,8 +155,9 @@ final class RelayPool: @unchecked Sendable {
         /// For this relay only, as it may be the one that is wrong.
         private var clockOffset: TimeInterval = 0
 
-        init(url: URL, pool: RelayPool) {
+        init(url: URL, number: Int, pool: RelayPool) {
             self.url = url
+            self.number = number
             self.pool = pool
         }
 
@@ -262,8 +276,26 @@ final class RelayPool: @unchecked Sendable {
         }
 
         func publish(_ message: Message) {
-            waiting.append(message)
+            if message.isFirst {
+                waiting.removeAll { !$0.isFirst && $0.topic == message.topic }
+                waiting.insert(message, at: waiting.firstIndex { !$0.isFirst } ?? waiting.endIndex)
+            } else {
+                waiting.append(message)
+            }
             flush()
+        }
+
+        func publishIfIdle(_ message: Message) -> Bool {
+            refill()
+            guard isOpen, waiting.isEmpty, allowance >= pool.timing.burst - 0.5 else { return false }
+            publish(message)
+            return true
+        }
+
+        private func refill() {
+            let now = RelayPool.uptime, timing = pool.timing
+            allowance = min(timing.burst, allowance + (now - allowanceTime) * timing.eventsPerSecond)
+            allowanceTime = now
         }
 
         private func flush() {
@@ -272,8 +304,7 @@ final class RelayPool: @unchecked Sendable {
             let now = RelayPool.uptime, timing = pool.timing
             waiting.removeAll { now - $0.time > timing.messageLifetime }
             guard isOpen else { return }
-            allowance = min(timing.burst, allowance + (now - allowanceTime) * timing.eventsPerSecond)
-            allowanceTime = now
+            refill()
             while allowance >= 1, !waiting.isEmpty {
                 allowance -= 1
                 let message = waiting.removeFirst()
@@ -323,7 +354,7 @@ final class RelayPool: @unchecked Sendable {
 
         private func handle(_ text: String, from task: URLSessionWebSocketTask) {
             switch RelayMessage(text) {
-            case .event(let event): pool.received(event)
+            case .event(let event): pool.received(event, from: number)
             case .result(let id, let accepted, let reason):
                 guard let message = unconfirmed.removeValue(forKey: id), !accepted else { return }
                 Log.live.notice("""

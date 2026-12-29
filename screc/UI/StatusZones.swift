@@ -7,7 +7,8 @@ import AppKit
 /// numbers and the stop icon stay where they are on screen.
 struct StatusZones: Equatable {
     enum Zone: CaseIterable {
-        /// Who watches the live stream, and who waits to be let in.
+        /// Who watches the live stream, who waits to be let in and who is at the door. There
+        /// as long as there is a stream, also without anybody.
         case viewers
         /// Copies the live link.
         case link
@@ -22,16 +23,19 @@ struct StatusZones: Equatable {
 
     var viewers = 0
     var waiting = 0
+    /// Not asked yet.
+    var atDoor = 0
     var link: Link?
     var agent: Agent?
 
     /// From left to right, without gaps. Widths do not depend on the numbers.
     var strip: [(zone: Zone, width: CGFloat)] {
         var strip: [(Zone, CGFloat)] = []
-        let viewersWidth = (viewers > 0 ? Self.eyeWidth + Self.countWidth : 0)
-            + (waiting > 0 ? Self.badgeWidth : 0)
-        if viewersWidth > 0 { strip.append((.viewers, viewersWidth)) }
-        if link != nil { strip.append((.link, Self.symbolWidth)) }
+        if link != nil {
+            strip.append((.viewers, Self.symbolWidth + (viewers > 0 ? Self.countWidth : 0)
+                + (waiting + atDoor > 0 ? Self.badgeWidth : 0)))
+            strip.append((.link, Self.symbolWidth))
+        }
         if agent != nil { strip.append((.agent, Self.symbolWidth)) }
         return strip
     }
@@ -82,7 +86,6 @@ struct StatusZones: Equatable {
     // MARK: Looks
 
     private static let symbolWidth: CGFloat = 22
-    private static let eyeWidth: CGFloat = 20
     /// Two digits.
     private static let countWidth: CGFloat = 13
     private static let badgeWidth: CGFloat = 19
@@ -121,18 +124,19 @@ struct StatusZones: Equatable {
 
     private func drawViewers(in rect: NSRect) {
         var x = rect.minX
+        Self.draw("person.2", in: NSRect(x: x, y: 0, width: Self.symbolWidth, height: rect.height))
+        x += Self.symbolWidth
         if viewers > 0 {
-            Self.draw("eye", in: NSRect(x: x, y: 0, width: Self.eyeWidth, height: rect.height))
-            x += Self.eyeWidth
             Self.draw(Self.number(viewers), size: 10, color: .labelColor,
                       in: NSRect(x: x, y: 0, width: Self.countWidth, height: rect.height))
             x += Self.countWidth
         }
-        if waiting > 0 {
+        if waiting + atDoor > 0 {
             let badge = NSRect(x: x + 1.5, y: 1.5, width: 15, height: 15)
-            NSColor.systemOrange.setFill()
+            // Orange only if there is something to decide.
+            (waiting > 0 ? NSColor.systemOrange : .systemGray).setFill()
             NSBezierPath(ovalIn: badge).fill()
-            Self.draw(Self.number(waiting), size: 9, color: .black, in: badge)
+            Self.draw(Self.number(waiting + atDoor), size: 9, color: .black, in: badge)
         }
     }
 

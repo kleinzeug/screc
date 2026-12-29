@@ -66,7 +66,7 @@ export async function deriveSecrets(secret) {
     all: toHex(await derive('all')),
     down: async visitor => toHex(await derive('down', visitor)),
     // Shown on both ends, so that a name can be checked over the phone.
-    code: async visitor => Array.from((await derive('code', visitor)).slice(0, 4),
+    code: async visitor => Array.from((await derive('code', visitor)).slice(0, 8),
       byte => '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'[byte & 31]).join(''),
     // The outer layer: hides who is talking from the relays.
     async seal(content, topic) {

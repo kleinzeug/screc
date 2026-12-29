@@ -18,12 +18,14 @@ All notable changes to screc. Versions follow [semantic versioning](https://semv
 - **Live streaming** (off by default): Settings › Live Streaming lets people
   watch a recording in their browser while it runs. The link button in the menu
   bar copies a link for this recording; the permanent link works for all of
-  them, and you let each new person in once. The menu bar shows how many are
-  watching or waiting, with Allow, Deny, Kick and Stop Sharing one click away.
+  them. With either, everyone has to ask, and until you let them in they see
+  no more than a blurred preview of 32 by 18 pixels, which you can switch off.
+  A small card asks you, without taking the keyboard. Next to the link button
+  an audience symbol shows how many are watching, waiting or at the door, with
+  Allow, Deny, Kick and Stop Sharing one click away.
   Picture and sound go directly from your Mac to the viewers, encrypted; public
   relay servers and one of Cloudflare help to connect and see your internet
-  address. Viewers choose between Realtime and Quality, which is about three
-  seconds behind and smoother, and are told when their connection is too slow.
+  address. Viewers are told when their connection is too slow.
   Nothing is connected without a recording, or while the feature is off.
 - **Acknowledgements** in Settings › About.
 - **AI agents** (off by default): Settings › AI Agents connects Claude Code or

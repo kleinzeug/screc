@@ -15,6 +15,7 @@ struct LiveVisitorList: Equatable {
         let visitor: LiveProtocol.Visitor
         var name: String
         let code: String
+        var account: LiveAccount?
         var state: State
         /// When it got the buttons it has now.
         var changed: TimeInterval
@@ -38,12 +39,12 @@ struct LiveVisitorList: Equatable {
     }
 
     mutating func update(_ status: LiveStatus, at now: TimeInterval) {
-        var found: [LiveProtocol.Visitor: (name: String, code: String, state: Row.State)] = [:]
+        var found: [LiveProtocol.Visitor: (name: String, code: String, account: LiveAccount?, state: Row.State)] = [:]
         for waiting in status.waiting {
-            found[waiting.visitor] = (waiting.name, waiting.code, .waiting)
+            found[waiting.visitor] = (waiting.name, waiting.code, waiting.account, .waiting)
         }
         for viewer in status.viewers {
-            found[viewer.visitor] = (viewer.name, viewer.code,
+            found[viewer.visitor] = (viewer.name, viewer.code, viewer.account,
                                      .connected(viewer.peer, since: viewer.since))
         }
         for index in rows.indices {
@@ -59,6 +60,11 @@ struct LiveVisitorList: Equatable {
                 continue
             }
             rows[index].name = entry.name
+            if (row.account == nil) != (entry.account == nil), entry.state == .waiting {
+                // It has a button more or less.
+                rows[index].changed = now
+            }
+            rows[index].account = entry.account
             switch (row.state, entry.state) {
             case (.connecting, .waiting), (.denied, .waiting), (.kicked, .connected):
                 if !isSettling { set(entry.state, index, at: now) }
@@ -68,7 +74,7 @@ struct LiveVisitorList: Equatable {
         for visitor in status.waiting.map(\.visitor) + status.viewers.map(\.visitor) {
             guard let entry = found.removeValue(forKey: visitor) else { continue }
             rows.append(Row(visitor: visitor, name: entry.name, code: entry.code,
-                            state: entry.state, changed: now))
+                            account: entry.account, state: entry.state, changed: now))
         }
     }
 

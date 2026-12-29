@@ -73,16 +73,18 @@
   <h2 id="live">Live streaming (off by default)</h2>
   <p>While this is switched on, screc connects to the internet during every
   recording, so that people with your link can find it. Without a recording it
-  connects to nothing. Four parties are involved:</p>
+  connects to nothing. These parties are involved:</p>
   <ul>
     <li><strong>The people you let in</strong> see and hear what is being recorded,
     and could record it themselves. Picture and sound go directly from your Mac to
     their browser, encrypted. For that, their browser learns your internet address
     and the address of your Mac in its own network, and your Mac learns theirs.
-    Someone with your permanent link whom you have not let in learns neither your
-    address nor what is on the screen, but can tell that you are recording. A link
-    for a single recording lets in whoever has it, until you remove somebody; from
-    then on, newcomers on it have to ask, too.</li>
+    Everybody has to ask you first.</li>
+    <li><strong>Anyone who opens your link</strong> before you let them in can tell that
+    you are recording, and gets a tiny, blurred preview of what is being recorded: 32 by
+    18 pixels, coarser still for small areas, renewed every few seconds. Text of ordinary
+    size cannot be read in it, but colours and rough shapes can be seen. You can switch the preview off in Settings. They do not
+    learn your internet address.</li>
     <li><strong>Public relay servers</strong> pass on the messages with which both
     sides find each other. They are run by others, in the open
     <a href="https://nostr.com">Nostr</a> network: relay.primal.net,
@@ -91,8 +93,8 @@
     the link, when messages are sent and how long they are, and can recognise them
     as coming from screc. With a permanent link they can tell that messages from
     different days belong together. The messages are encrypted; relays cannot read
-    names, codes or anything else in them, and picture and sound never pass
-    through them. They may keep messages for some minutes, or longer if their
+    names, codes, the blurred preview or anything else in them, and the actual picture
+    and sound never pass through them. They may keep messages for some minutes, or longer if their
     operator decides so.</li>
     <li><strong>Cloudflare</strong> runs the STUN server (stun.cloudflare.com) that
     tells your Mac its own address on the internet. It is asked when somebody is
@@ -102,17 +104,16 @@
     addresses of both sides, but not the content. If you let viewers use it too,
     everyone you let in receives its user name and password.</li>
   </ul>
-  <p><strong>On your Mac</strong> screc stores the permanent link, the names people
-  gave themselves and a key by which their browser is recognised, and the TURN
-  server's details, in a file only your user account can read. You can remove each
-  person in Settings. Resetting the link removes all of them and makes the old link
-  worthless. <em>Stop Sharing</em> disconnects everyone at once, and so does
+  <p><strong>On your Mac</strong> screc stores the permanent link and the TURN
+  server's details, in a file only your user account can read. The names people enter
+  are kept for the recording only. Resetting the link makes the old one worthless. <em>Stop Sharing</em> disconnects everyone at once, and so does
   switching the feature off.</p>
   <p><strong>If you watch</strong> somebody's recording at screc.app/live, the person
   recording sees the name you enter, and the parties above see your internet
-  address as described. Your browser stores, for each link, that name, a key and
-  whether you prefer Realtime or Quality; clearing the site's data deletes them.
-  The page sets no cookies and loads nothing from third parties. It is hosted by
+  address as described. Your browser stores, for each link, that name and a
+  key; clearing the site's data deletes them.
+  While you watch, the page keeps the last two minutes in memory, so that you can go
+  back; they are gone when you close it. The page sets no cookies and loads nothing from third parties. It is hosted by
   GitHub Pages, like the rest of this site, so GitHub sees your address when you
   open it. The secret part of a link, after the # sign, is not sent to GitHub or
   anyone else.</p>

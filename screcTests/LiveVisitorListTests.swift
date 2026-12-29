@@ -83,6 +83,17 @@ final class LiveVisitorListTests: XCTestCase {
         XCTAssertTrue(list.allow(eve, at: 11))
     }
 
+    /// Allow would be where Deny was.
+    func testAnotherButtonDoesNotCountAtOnce() {
+        var list = LiveVisitorList(status(waiting: [zoe]))
+        var verified = status()
+        verified.waiting = [.init(visitor: zoe, name: "Zoe", code: "AAAA", account: .init(id: "1", name: "Zoe"))]
+        list.update(verified, at: 10)
+        XCTAssertEqual(list.rows.map(\.account?.id), ["1"])
+        XCTAssertFalse(list.allow(zoe, at: 10.5))
+        XCTAssertTrue(list.allow(zoe, at: 11))
+    }
+
     func testANewNameChangesNothingElse() {
         var list = LiveVisitorList(status(waiting: [zoe]))
         var renamed = status()

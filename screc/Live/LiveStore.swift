@@ -2,16 +2,27 @@ import CryptoKit
 import Foundation
 
 /// What live streaming keeps between recordings: the permanent link with its private
-/// key, the visitors approved on it, and a TURN server.
+/// key, the accounts that need not ask, and a TURN server.
 ///
 /// A file only its owner can read. The Keychain would ask for permission again after
 /// every build from source.
 struct LiveStore {
     struct Contents: Codable, Equatable {
         var link: Link?
-        /// Names by public key, in Base64.
-        var remembered: [String: String] = [:]
+        /// Names of Discord accounts, by id.
+        var alwaysAllowed: [String: String] = [:]
         var turn: TURN?
+
+        init() {}
+
+        /// Files from before have no accounts, but browsers that were let in; those have to
+        /// ask now.
+        init(from decoder: any Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            link = try values.decodeIfPresent(Link.self, forKey: .link)
+            alwaysAllowed = try values.decodeIfPresent([String: String].self, forKey: .alwaysAllowed) ?? [:]
+            turn = try values.decodeIfPresent(TURN.self, forKey: .turn)
+        }
     }
 
     struct Link: Codable, Equatable {
@@ -91,32 +102,14 @@ struct LiveStore {
         return resetLink()
     }
 
-    /// The old link stops working, and nobody is approved any more: a browser that opens
-    /// the new link has another key there.
+    /// The old link stops working. Accounts that need not ask still need the new one.
     @discardableResult
     mutating func resetLink() -> LiveHostKeys {
         let keys = LiveHostKeys(kind: .permanent)
         update {
             $0.link = Link(relays: keys.link.relays.bits, secret: keys.link.secret,
                            privateKey: keys.privateKey.rawRepresentation)
-            $0.remembered = [:]
         }
         return keys
-    }
-
-    // MARK: Visitors
-
-    var remembered: [VisitorKey: String] {
-        Dictionary(uniqueKeysWithValues: contents.remembered.compactMap { key, name in
-            Data(base64Encoded: key).flatMap(VisitorKey.init(bytes:)).map { ($0, name) }
-        })
-    }
-
-    mutating func remember(_ visitors: [VisitorKey: String]) {
-        update {
-            $0.remembered = Dictionary(uniqueKeysWithValues: visitors.map {
-                ($0.key.bytes.base64EncodedString(), $0.value)
-            })
-        }
     }
 }

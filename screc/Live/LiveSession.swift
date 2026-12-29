@@ -15,6 +15,7 @@ struct LiveStatus: Equatable, Sendable {
         let visitor: LiveProtocol.Visitor
         let name: String
         let code: String
+        var account: LiveAccount?
     }
     struct Viewer: Equatable, Sendable {
         let peer: LiveProtocol.PeerID
@@ -24,7 +25,10 @@ struct LiveStatus: Equatable, Sendable {
         /// System uptime when they connected.
         let since: TimeInterval
         let tier: LiveRateController<LiveProtocol.PeerID>.Tier
+        var account: LiveAccount?
     }
+    /// How many are at the door: the page is open, and they have not said who they are.
+    var knocking = 0
     var waiting: [Waiting] = []
     /// Connected ones only.
     var viewers: [Viewer] = []
@@ -38,18 +42,21 @@ struct LiveStatus: Equatable, Sendable {
 }
 
 /// Everything live streaming does during one recording: listens on the relays, lets
-/// visitors in, and sends them picture and sound. Nothing is captured or encoded
-/// before a viewer is connected.
+/// visitors in, and sends them picture and sound. Before a viewer is connected nothing is
+/// encoded, and nothing captured but the tiny pictures for people at the door.
 ///
 /// Works on its own queue. Create one per recording and call `end` when it is over.
 final class LiveSession: @unchecked Sendable {
     struct Configuration: Sendable {
         var permanentLink: LiveHostKeys
-        /// Approved on the permanent link.
-        var remembered: [VisitorKey: String] = [:]
+        /// Accounts that need not ask, by id, with their names.
+        var alwaysAllowed: [String: String] = [:]
         var viewerLimit = 5
-        /// Asked whenever somebody connects.
-        var startsInQuality: @Sendable () -> Bool = { false }
+        /// Whose login it is, nil if nobody's. The visitor's key and the Mac's belong to the
+        /// proof. Without it, every login fails.
+        var verify: (@Sendable (LiveLogin, _ visitor: VisitorKey, _ host: LiveHostKeys) async -> LiveAccount?)?
+        /// Whether people see a blurred preview before they are let in. Asked all the time.
+        var showsStills: @Sendable () -> Bool = { true }
         var format: LiveFormat
         var servers = RTCPeer.Servers()
         /// Hands the TURN server's credentials to every viewer.
@@ -66,6 +73,9 @@ final class LiveSession: @unchecked Sendable {
     private static let lingerTime = 5.0
     private static let slowKeyframeInterval = 5.0
     private static let slowNoticeTime = 10.0
+    /// Viewers can go back from keyframe to keyframe. A bit less than the ten seconds that
+    /// pages count on, because this is looked at once a second.
+    private static let keyframeInterval = 8.5
     /// Chrome takes about 0.3 s to start its audio output. What arrives before that, it
     /// plays late, and needs four seconds to catch up with the picture.
     private static let soundDelay = 0.5
@@ -77,7 +87,7 @@ final class LiveSession: @unchecked Sendable {
     private let queue = DispatchQueue(label: "app.screc.live.session", qos: .userInitiated)
     private let source: any LiveSource
     private let onStatus: @Sendable (LiveStatus) -> Void
-    private let onRenamed: @Sendable (VisitorKey, String) -> Void
+    private let onRenamed: @Sendable (LiveAccount) -> Void
 
     // MARK: Confined to `queue`
 
@@ -88,6 +98,13 @@ final class LiveSession: @unchecked Sendable {
     private var peers: [LiveProtocol.PeerID: Peer] = [:]
     private var rates: LiveRateController<LiveProtocol.PeerID>
     private var media: LiveMedia?
+    private var lastKeyframe = 0.0
+    private var stills: LiveStills?
+    private var stillSchedule = LiveStillSchedule()
+    /// At the door or waiting, and counted in what the user sees.
+    private var shown: [LiveProtocol.Visitor: LiveToken] = [:]
+    /// Through which relay they were heard last.
+    private var lastRelay: [LiveProtocol.Visitor: Int] = [:]
     private var bitrate: Int
     private var isPaused = false
     private var isEnded = false
@@ -122,16 +139,16 @@ final class LiveSession: @unchecked Sendable {
         }
     }
 
-    /// The callbacks run on the session's queue. `onRenamed` is about remembered visitors.
+    /// The callbacks run on the session's queue. `onRenamed` is about `alwaysAllowed`.
     init(source: any LiveSource, configuration: Configuration,
-         onRenamed: @escaping @Sendable (VisitorKey, String) -> Void,
+         onRenamed: @escaping @Sendable (LiveAccount) -> Void,
          onStatus: @escaping @Sendable (LiveStatus) -> Void) {
         self.source = source
         self.configuration = configuration
         self.onStatus = onStatus
         self.onRenamed = onRenamed
         rules = LiveProtocol(viewerLimit: configuration.viewerLimit,
-                             remembered: configuration.remembered)
+                             alwaysAllowed: configuration.alwaysAllowed)
         if configuration.sharesTURN, let turn = configuration.servers.turn {
             rules.sharedICEServers = [LiveICEServer(urls: "turn:\(turn.host):\(turn.port)",
                                                     username: turn.user, credential: turn.password)]
@@ -159,12 +176,13 @@ final class LiveSession: @unchecked Sendable {
         }
     }
 
-    func allow(_ visitor: LiveProtocol.Visitor) {
-        perform { $0.rules.allow(visitor, at: Self.uptime) }
+    /// `always`: their account need not ask again.
+    func allow(_ visitor: LiveProtocol.Visitor, always: Bool = false) {
+        perform { $0.rules.allow(visitor, always: always, at: Self.uptime) }
     }
     func deny(_ visitor: LiveProtocol.Visitor) { perform { $0.rules.deny(visitor) } }
     func kick(_ visitor: LiveProtocol.Visitor) { perform { $0.rules.kick(visitor) } }
-    func forget(_ key: VisitorKey) { perform { $0.rules.forget(key) } }
+    func forget(account: String) { perform { $0.rules.forget(account) } }
     func setViewerLimit(_ limit: Int) {
         perform {
             $0.rules.viewerLimit = limit
@@ -207,7 +225,10 @@ final class LiveSession: @unchecked Sendable {
         queue.async { [self] in
             guard !isEnded else { return }
             run(change(self))
-            if isEnded { stopMedia() }
+            if isEnded {
+                stopMedia()
+                stopStills()
+            }
             listen()
         }
     }
@@ -218,7 +239,8 @@ final class LiveSession: @unchecked Sendable {
             case .send(let message, let visitor):
                 guard let keys = keys[visitor.link], let json = try? message.json(),
                       let wire = try? keys.seal(json, to: visitor.key) else { continue }
-                pool?.publish(topic: keys.secrets.down(visitor.key), content: wire)
+                let isOffer = if case .offer = message { true } else { false }
+                pool?.publish(topic: keys.secrets.down(visitor.key), content: wire, isFirst: isOffer)
             case .sendHint(let kind):
                 listen()
                 guard let keys = keys[kind], let wire = try? keys.sealHint() else { continue }
@@ -229,24 +251,46 @@ final class LiveSession: @unchecked Sendable {
                 if peers[id]?.connection.accept(answer: sdp) == false { drop(id) }
             case .closePeer(let id, let reason):
                 close(id, reason)
-            case .renamed(let key, let name):
-                onRenamed(key, name)
+            case .verify(let id, let login, let visitor):
+                verify(id, login, of: visitor)
+            case .renamed(let account):
+                onRenamed(account)
             }
         }
         update()
     }
 
+    private func verify(_ id: LiveProtocol.LoginID, _ login: LiveLogin, of visitor: LiveProtocol.Visitor) {
+        let done = { @Sendable (account: LiveAccount?) in
+            self.perform { $0.rules.verified(id, account, at: Self.uptime) }
+        }
+        guard let verify = configuration.verify, let keys = keys[visitor.link] else { return done(nil) }
+        Task { done(await verify(login, visitor.key, keys)) }
+    }
+
     private func update() {
         updateTicker()
+        updateStatus()
+        // From here on the user sees them.
+        shown = Dictionary(uniqueKeysWithValues: rules.waiting.map { ($0.visitor, $0.session) }
+            + rules.knocking.map { ($0.visitor, $0.session) })
+        lastRelay = lastRelay.filter { visitor, _ in
+            shown[visitor] != nil || rules.viewers.contains { $0.visitor == visitor }
+        }
+        sendStill()
+    }
+
+    private func updateStatus() {
         var status = LiveStatus()
         status.waiting = rules.waiting.map {
-            .init(visitor: $0.visitor, name: $0.name, code: code(of: $0.visitor))
+            .init(visitor: $0.visitor, name: $0.name, code: code(of: $0.visitor), account: $0.account)
         }
+        status.knocking = rules.knocking.count
         status.viewers = rules.viewers.compactMap { viewer in
             viewer.connectedSince.map {
                 .init(peer: viewer.peer, visitor: viewer.visitor, name: viewer.name,
                       code: code(of: viewer.visitor), since: $0,
-                      tier: peers[viewer.peer]?.tier ?? .full)
+                      tier: peers[viewer.peer]?.tier ?? .full, account: viewer.account)
             }
         }
         status.relays = relays
@@ -266,7 +310,8 @@ final class LiveSession: @unchecked Sendable {
     }
 
     private func updateTicker() {
-        guard !rules.viewers.isEmpty || !rules.waiting.isEmpty else {
+        guard !rules.viewers.isEmpty || !rules.waiting.isEmpty || !rules.knocking.isEmpty
+                || rules.isLoggingIn else {
             ticker?.cancel()
             ticker = nil
             return
@@ -285,14 +330,17 @@ final class LiveSession: @unchecked Sendable {
         applyRates()
         if peers.values.contains(where: {
             $0.isOpen && $0.tier == .keyframes && now - $0.lastKeyframe >= Self.slowKeyframeInterval
-        }) { media?.requestKeyframe() }
-        run(peers.flatMap { id, peer in takeName(of: peer, id) } + rules.tick(at: now))
+        }) || (isWatched && !isPaused && now - lastKeyframe >= Self.keyframeInterval) {
+            media?.requestKeyframe()
+        }
+        for (id, peer) in peers { takeName(of: peer, id) }
+        run(rules.tick(at: now))
     }
 
-    private func takeName(of peer: Peer, _ id: LiveProtocol.PeerID) -> [LiveProtocol.Effect] {
-        guard let name = peer.newName else { return [] }
+    private func takeName(of peer: Peer, _ id: LiveProtocol.PeerID) {
+        guard let name = peer.newName else { return }
         peer.newName = nil
-        return rules.rename(id, to: name)
+        rules.rename(id, to: name)
     }
 
     // MARK: Relays
@@ -311,7 +359,7 @@ final class LiveSession: @unchecked Sendable {
                 ?? configuration.permanentLink.link.relays.union(RelayTable.current).urls
             pool = RelayPool(
                 urls: urls, queue: queue, timing: configuration.relayTiming, now: configuration.now,
-                onMessage: { [weak self] in self?.received($1, on: $0) },
+                onMessage: { [weak self] in self?.received($1, on: $0, relay: $2) },
                 onConnections: { [weak self] count in
                     self?.relays = count
                     self?.update()
@@ -325,11 +373,14 @@ final class LiveSession: @unchecked Sendable {
 
     private var listeningTo: [String] = []
 
-    private func received(_ wire: String, on topic: String) {
+    private func received(_ wire: String, on topic: String, relay: Int) {
         guard let (kind, keys) = keys.first(where: { $0.value.secrets.up == topic }),
               let (sender, json) = try? keys.open(wire),
               let message = VisitorMessage(json: json) else { return }
-        run(rules.receive(message, from: .init(link: kind, key: sender), at: Self.uptime))
+        let visitor = LiveProtocol.Visitor(link: kind, key: sender)
+        lastRelay[visitor] = relay
+        rules.showsStills = configuration.showsStills()
+        run(rules.receive(message, from: visitor, at: Self.uptime))
     }
 
     // MARK: Peers
@@ -370,7 +421,6 @@ final class LiveSession: @unchecked Sendable {
             openIfShown(id)
         case .channelOpen:
             if isPaused { peer.connection.send(HostNotice.paused.json) }
-            peer.connection.send(HostNotice.quality(configuration.startsInQuality()).json)
             peer.connection.send(HostNotice.viewers(status.viewers.count).json)
         case .keyframeRequest:
             peer.needsKeyframe = true
@@ -414,9 +464,9 @@ final class LiveSession: @unchecked Sendable {
     private func drop(_ id: LiveProtocol.PeerID) {
         guard let peer = remove(id) else { return }
         peer.connection.close()
-        let effects = takeName(of: peer, id)
+        takeName(of: peer, id)
         rules.peerGone(id)
-        run(effects)
+        run([])
     }
 
     private func close(_ id: LiveProtocol.PeerID, _ reason: LiveProtocol.CloseReason) {
@@ -456,6 +506,41 @@ final class LiveSession: @unchecked Sendable {
         for peer in peers.values { peer.connection.send(notice.json) }
     }
 
+    // MARK: Stills
+
+    /// Once a second, and as soon as somebody new is there.
+    private func sendStill() {
+        guard !shown.isEmpty, !isEnded, configuration.showsStills() else { return stopStills() }
+        if stills == nil {
+            let new = LiveStills(onEnd: { [weak self] in self?.end() })
+            stills = new
+            source.attach(new)
+        }
+        let now = Self.uptime
+        // Those the user is asked about first.
+        let visitors = rules.waiting.map(\.visitor) + rules.knocking.map(\.visitor)
+        for visitor in visitors where stillSessions[visitor] != shown[visitor] {
+            stillSchedule.startOver(visitor)
+        }
+        stillSessions = shown
+        stillSchedule.send(to: visitors.filter { shown[$0] != nil }, at: now,
+                           picture: { stills?.current }) { visitor, number, still in
+            guard let session = shown[visitor], let keys = keys[visitor.link], let relay = lastRelay[visitor],
+                  let json = try? HostMessage.still(session: session, number: number, still).json(),
+                  let wire = try? keys.seal(json, to: visitor.key) else { return false }
+            return pool?.publishIfIdle(topic: keys.secrets.down(visitor.key), content: wire, relay: relay) == true
+        }
+    }
+
+    private var stillSessions: [LiveProtocol.Visitor: LiveToken] = [:]
+
+    private func stopStills() {
+        stillSessions = [:]
+        guard let stills else { return }
+        source.detach(stills)
+        self.stills = nil
+    }
+
     // MARK: Media
 
     private var isWatched: Bool { peers.values.contains(where: \.isOpen) }
@@ -473,6 +558,7 @@ final class LiveSession: @unchecked Sendable {
         }
         holder.value = new
         media = new
+        lastKeyframe = Self.uptime
         new.setBitrate(bitrate)
         source.attach(new)
     }
@@ -514,6 +600,8 @@ final class LiveSession: @unchecked Sendable {
             broadcast(.paused)
         case .resumed:
             isPaused = false
+            // The first picture is one anyway.
+            lastKeyframe = Self.uptime
             broadcast(.resumed)
         case .ended:
             end()
@@ -525,6 +613,7 @@ final class LiveSession: @unchecked Sendable {
 
     private func send(_ picture: LivePicture) {
         let now = Self.uptime
+        if picture.isKeyframe { lastKeyframe = now }
         for peer in peers.values where peer.isOpen {
             if peer.needsKeyframe, !picture.isKeyframe { continue }
             switch peer.tier {

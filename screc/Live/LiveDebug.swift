@@ -8,6 +8,7 @@ import Foundation
 ///   -liveRelays <url,…>     instead of the built-in table
 ///   -liveBind <address>     peers use this address only, and no STUN server
 ///   -livePage <url>         links lead there, for example to a server on this Mac
+///   -liveTestLogins YES     instead of Discord, "test-<id>-<name>-<anything>" is a valid login
 ///   -liveTestRecord YES     starts a recording two seconds after launch
 ///   -liveTestServer <url>   asks there for commands ten times a second
 @MainActor
@@ -17,10 +18,18 @@ enum LiveDebug {
         if let relays = defaults.string(forKey: "liveRelays") {
             configuration.relays = relays.split(separator: ",").map(String.init)
         }
+        if defaults.bool(forKey: "liveTestLogins") { configuration.verify = testLogin }
         if let address = defaults.string(forKey: "liveBind") {
             configuration.servers.bindAddress = address
             configuration.servers.stunHost = nil
         }
+    }
+
+    /// "test-<id>-<name>-<anything>" is the login of that account.
+    private static let testLogin: @Sendable (LiveLogin, VisitorKey, LiveHostKeys) async -> LiveAccount? = { login, _, _ in
+        let parts = login.code.split(separator: "-", maxSplits: 3).map(String.init)
+        guard parts.count >= 3, parts[0] == "test" else { return nil }
+        return LiveAccount(id: parts[1], name: parts[2])
     }
 
     static func start(_ live: LiveController, state: AppState) {
@@ -55,7 +64,8 @@ enum LiveDebug {
          "encoding": live.status?.isEncoding ?? false,
          "waiting": live.status?.waiting.map(\.code) ?? [],
          "viewers": live.status?.viewers.map(\.code) ?? [],
-         "remembered": live.remembered.values.sorted()]
+         "door": live.status?.knocking ?? 0,
+         "allowed": live.alwaysAllowed.values.sorted()]
     }
 
     private static func perform(_ command: String, _ live: LiveController, _ state: AppState) -> Any? {
@@ -74,12 +84,13 @@ enum LiveDebug {
         case "link": return live.recordingLink()
         case "reset": live.resetPermanentLink()
         case "allow": if let waiting { live.allow(waiting.visitor) }
-        case "kick": if let viewer { live.kick(viewer.visitor) }
+        case "kick": if let viewer { live.kick(viewer.visitor, account: viewer.account) }
         case "kick-and-stop":
-            if let viewer { live.kick(viewer.visitor) }
+            if let viewer { live.kick(viewer.visitor, account: viewer.account) }
             state.stopRecording()
         case "stop-sharing": live.stopSharing()
-        case "forget": live.remembered.keys.forEach(live.forget)
+        case "allow-always": if let waiting { live.allow(waiting.visitor, always: true) }
+        case "forget": live.alwaysAllowed.keys.forEach { live.forget(account: $0) }
         default: return "unknown"
         }
         return "ok"

@@ -143,6 +143,7 @@ targets:
       - path: screc/Live/OpusEncoder.swift
       - path: screc/Live/RelayPool.swift
       - path: screc/Live/RTCPeer.swift
+      - path: screc/Live/LiveStills.swift
       - path: screc/Live/LiveStore.swift
       - path: screc/Live/LiveSession.swift
       - path: screc/Live/LiveMedia.swift
@@ -159,6 +160,7 @@ targets:
       - path: screc/UI/RecordingClick.swift
       - path: screc/UI/StatusZones.swift
       - path: screc/UI/LiveVisitorList.swift
+      - path: screc/UI/LiveRequests.swift
       - path: screc/UI/LiveSettingsInput.swift
       - path: screc/Core/Acknowledgement.swift
       - path: screc/Core/RecordingCommand.swift

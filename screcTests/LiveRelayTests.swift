@@ -73,7 +73,6 @@ final class LiveRelayTests: XCTestCase {
     func testHostNoticesAreValidJSON() throws {
         let notices: [(HostNotice, String)] = [
             (.paused, "paused"), (.resumed, "resumed"), (.slow(true), "slow"), (.viewers(3), "viewers"),
-            (.quality(true), "quality"),
             (.ended, "ended"), (.kicked, "kicked"), (.replaced, "replaced"), (.full, "full"),
         ]
         for (notice, type) in notices {
@@ -81,7 +80,6 @@ final class LiveRelayTests: XCTestCase {
             XCTAssertEqual(fields?["t"] as? String, type)
         }
         XCTAssertEqual(HostNotice.viewers(3).json, #"{"t":"viewers","n":3}"#)
-        XCTAssertEqual(HostNotice.quality(false).json, #"{"t":"quality","on":false}"#)
         XCTAssertEqual(HostNotice.slow(true).json, #"{"t":"slow","on":true}"#)
     }
 }

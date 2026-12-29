@@ -49,12 +49,13 @@ struct LiveSecrets: Sendable {
         Self.derive(secret, "down", visitor.bytes).hex
     }
 
-    /// Four characters shown on both ends, so that a self-chosen name can be checked
-    /// over the phone. Not a security boundary: 20 bits can be searched through.
+    /// Eight characters shown on both ends, so that a self-chosen name can be checked
+    /// over the phone. Who has the link can look for a key with somebody else's code; 40
+    /// bits make that take longer than a recording, unless they go to great lengths.
     func code(_ visitor: VisitorKey) -> String {
         // No 0/O or 1/I.
         let alphabet = Array("23456789ABCDEFGHJKLMNPQRSTUVWXYZ")
-        return String(Self.derive(secret, "code", visitor.bytes).prefix(4).map {
+        return String(Self.derive(secret, "code", visitor.bytes).prefix(8).map {
             alphabet[Int($0 & 31)]
         })
     }

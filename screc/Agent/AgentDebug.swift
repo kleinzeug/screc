@@ -92,6 +92,7 @@ extension AgentController {
         case "render-item":
             return renderItem(value, isDark: value("dark") != nil)
         case "render-viewers": return renderViewers(value, isDark: value("dark") != nil)
+        case "render-requests": return renderRequests(value, isDark: value("dark") != nil)
         case "render-live": return renderLive(value, isDark: value("dark") != nil)
         case "live": return liveCommand(value)
         case "item": return .text(200, itemState().text)

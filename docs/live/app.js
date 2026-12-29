@@ -1,26 +1,24 @@
-// The page: turns the session's state into words and buttons.
+// The page: from the red dot to somebody's screen, and what it says on the way.
+import { comeBack, isAvailable, logIn } from './discord.js';
 import { parseLink } from './link.js';
+import { Player } from './player.js';
+import { Scene } from './scene.js';
 import { Session } from './session.js';
-import { Meter, Playback } from './quality.js';
 
 const $ = id => document.getElementById(id);
-const video = $('video');
+const root = document.documentElement;
+const sleep = time => new Promise(resolve => setTimeout(resolve, time));
+const isCalm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+const firstStillTime = 2500;    // after that the box comes without
 
-let link, session, playback, meter;
-let isPaused = false;
-let suggestsQuality = false; // the Mac, for who has not chosen
-let hideTimer = 0;
+let link, session, player, scene;
+let login = null;               // the way back from Discord, once
+let hasTriedLogin = false;      // going there by itself happens once per visit
+let turn = 0;                   // of the state, for what happens later
 
-// What each state without a picture says. `busy`: it goes on by itself.
+// Without a picture. `busy`: it goes on by itself.
 const screens = {
-  ready: {
-    title: 'Watch live',
-    text: () => link.kind === 'permanent'
-      ? 'You have been sent a link to someone’s live screen recordings. They decide who gets in, so tell them who you are.'
-      : 'You have been sent a link to a live screen recording. Your name is shown to the person recording.',
-  },
-  connecting: { title: 'Connecting', text: 'Looking for their Mac.', busy: true },
-  waiting: { title: 'Waiting to be let in', text: 'They see your name and this code. It starts as soon as they allow it.', busy: true, code: true },
+  connecting: { title: 'connecting…', busy: true },
   offline: {
     title: 'Not live yet',
     text: 'Leave this page open: it starts by itself when they record. If they are recording right now, ask for a new link. This one may have been reset.',
@@ -46,113 +44,188 @@ const screens = {
   framed: { title: 'Open this on its own', text: 'For your safety, live recordings do not play inside other websites.' },
 };
 
+// MARK: .rec
+
 function show(state) {
   document.body.dataset.state = state;
-  const isWatching = state === 'live' || (state === 'reconnecting' && !$('player').hidden);
-  $('player').hidden = !isWatching;
-  $('card').hidden = isWatching;
-  document.title = isWatching ? '● Live — screc' : 'Watch live — screc';
-  if (isWatching) { updateVeil(); return; }
-  if (document.fullscreenElement) document.exitFullscreen();
+  const mine = ++turn;
+  const isWatching = (state === 'live' || state === 'reconnecting') && root.classList.contains('sharp');
+  if (isWatching) { player.showState(); return; }
+  if (state === 'live') { say('Let in. The picture is about to come.'); return; }  // see `appear`
 
-  const screen = screens[state] ?? screens.connecting;
-  $('eyebrow').textContent = link?.kind === 'recording' ? 'Live recording' : link ? 'Live recordings' : 'screc live';
-  $('title').textContent = screen.title;
-  $('text').textContent = typeof screen.text === 'function' ? screen.text() : screen.text;
-  $('card').classList.toggle('busy', !!screen.busy);
-  $('form').hidden = state !== 'ready';
-  $('code').hidden = !screen.code;
-  $('action').hidden = !screen.action;
-  $('action').textContent = screen.action ?? '';
-  // Read out, and out of the way of a button that has gone.
-  if (state !== 'ready' && document.activeElement === document.body && screen.action) $('action').focus();
-}
-
-// Over the last picture: why it does not move.
-function updateVeil() {
-  const isAway = session.state === 'reconnecting';
-  $('veil').hidden = !isAway && !isPaused;
-  $('veil-title').textContent = isAway ? 'Reconnecting' : 'Paused';
-  $('veil-text').textContent = isAway ? 'The connection was lost.' : 'It goes on when they do.';
-  $('badge').textContent = isAway ? 'LOST' : isPaused ? 'PAUSED' : 'LIVE';
-  $('badge').classList.toggle('off', isAway || isPaused);
-}
-
-// MARK: Playing
-
-async function play() {
-  video.muted = false;
-  try {
-    await video.play();
-  } catch (error) {
-    if (error.name !== 'NotAllowedError') return;
-    // Without a click since the page was opened, browsers only play silently.
-    video.muted = true;
-    $('unmute').hidden = false;
-    await video.play().catch(() => {});
+  if (root.classList.contains('sharp')) darken();
+  const isAtDoor = state === 'door' || state === 'waiting';
+  if (state === 'door') atDoor(mine);
+  else if (state === 'waiting') showWaiting();
+  else {
+    const screen = screens[state] ?? screens.connecting;
+    const text = (typeof screen.text === 'function' ? screen.text() : screen.text) ?? '';
+    $('title').textContent = screen.title;
+    $('text').textContent = text;
+    $('hero').classList.toggle('busy', !!screen.busy);
+    $('hero').classList.toggle('brief', screen === screens.connecting);
+    $('action').hidden = !screen.action;
+    $('action').textContent = screen.action ?? '';
+    say(`${screen.title}. ${text}`);
+    if (screen.action && document.activeElement === document.body) $('action').focus({ preventScroll: true });
   }
-  updateSound();
+  // On the way in the box stays: that takes a moment only.
+  if (isAtDoor || (state === 'connecting' && root.classList.contains('carded'))) return;
+  root.classList.remove('carded');
+  root.classList.remove('opened', 'opening');
+  scene.close();
 }
 
-function updateSound() {
-  $('mute').setAttribute('aria-pressed', video.muted);
-  $('mute').setAttribute('aria-label', video.muted ? 'Unmute' : 'Mute');
-  if (!video.muted) $('unmute').hidden = true;
-}
+const say = text => { $('status').textContent = text; };
 
-function toggleSound() {
-  video.muted = !video.muted;
-  if (video.paused) video.play().catch(() => {});
-  updateSound();
-}
-
-function applyQuality() {
-  const isQuality = Playback.isAdjustable && (session.wantsQuality ?? suggestsQuality);
-  if (playback) playback.wantsQuality = isQuality;
-  $('realtime').setAttribute('aria-pressed', !isQuality);
-  $('quality').setAttribute('aria-pressed', isQuality);
-}
-
-function toggleFullScreen() {
+// Back from somebody's screen into the dark.
+function darken() {
+  root.classList.remove('sharp');
+  scene.start();
+  player.watch(false);
   if (document.fullscreenElement) document.exitFullscreen();
-  else if ($('player').requestFullscreen) $('player').requestFullscreen().catch(() => {});
-  else video.webkitEnterFullscreen?.();  // iPhone
 }
 
-// The bar steps aside while nobody moves.
-function wake() {
-  $('player').classList.remove('idle');
-  clearTimeout(hideTimer);
-  hideTimer = setTimeout(() => {
-    if ($('details').hidden && !$('bar').contains(document.activeElement)) $('player').classList.add('idle');
-  }, 3000);
+// The dot opens onto the stills as soon as there is one.
+async function openUp(isHole = false) {
+  if (scene.isOpen) return;
+  root.classList.add('opening');
+  const opened = scene.open(isHole);
+  root.classList.add('opened');
+  await opened;
 }
 
-async function measure() {
-  const peer = session?.state === 'live' && session.peer;
-  if (!peer) { meter = null; return; }
-  meter ??= new Meter();
-  const now = await meter.read(peer).catch(() => null);
-  if (!now) return;
-  session.report({ congested: now.congested, loss: +now.loss.toFixed(3), freezes: now.freezes, rtt: now.roundTrip, delay: now.delay });
-  if ($('details').hidden) return;
-  $('d-size').textContent = now.width ? `${now.width} × ${now.height}, ${now.frames} fps` : '–';
-  $('d-rate').textContent = now.bitrate >= 1e6 ? `${(now.bitrate / 1e6).toFixed(1)} Mbit/s` : `${Math.round(now.bitrate / 1000)} kbit/s`;
-  $('d-delay').textContent = now.delay === null ? '–' : now.delay >= 1000 ? `${(now.delay / 1000).toFixed(1)} s` : `${now.delay} ms`;
-  $('d-loss').textContent = `${(100 * now.loss).toFixed(1)} %`;
-  $('d-path').textContent = now.isRelayed ? 'over a TURN server' : 'direct';
+let stillCame = () => {};
+async function atDoor(mine) {
+  // Who is logged in does not have to be asked anything.
+  if (login?.discord) {
+    session.ask({ discord: login.discord });
+    login = null;
+    return;
+  }
+  if (!login && !hasTriedLogin && session.saved.isVerified && isAvailable()) {
+    hasTriedLogin = true;
+    logIn(session, true);
+    return;
+  }
+  // The Mac sends a picture that has not changed only once.
+  if (session.sendsStills && scene.picture) openUp();
+  if (session.sendsStills && !scene.picture && !root.classList.contains('carded')) {
+    await Promise.race([new Promise(resolve => { stillCame = resolve; }), sleep(firstStillTime)]);
+  }
+  if (mine !== turn) return;
+  if (scene.isOpen && !isCalm() && !root.classList.contains('carded')) await sleep(750);
+  if (mine !== turn) return;
+  const isWrong = !!login;
+  login = null;
+  fillCard(isWrong
+    ? { title: 'That did not work', text: 'Discord has not confirmed who you are. Try again, or enter your name.', isWrong }
+    : { title: 'Who is watching?', text: 'They see your name and decide.' });
+  $('form').hidden = false;
+  setBusy(false);
+  $('code').hidden = true;
+  $('discord').hidden = $('or').hidden = !isAvailable();
+  if (matchMedia('(pointer: fine)').matches) $('name').focus({ preventScroll: true });
+}
+
+function setBusy(isBusy) {
+  const button = $('form').querySelector('button');
+  button.disabled = isBusy;
+  button.textContent = isBusy ? 'Asking…' : 'Ask to watch';
+}
+
+function showWaiting() {
+  if (scene.picture) openUp();  // it may have come before
+  fillCard({
+    title: 'Waiting to be let in',
+    text: session.isVerified ? `They see that you are ${session.name}. It starts as soon as they allow it.`
+      : 'It starts as soon as they allow it.',
+  });
+  $('form').hidden = true;
+  $('code').hidden = session.isVerified;
+}
+
+function fillCard({ title, text, isWrong = false }) {
+  $('card-title').textContent = title;
+  $('card-text').textContent = text;
+  $('card').classList.toggle('wrong', isWrong);
+  root.classList.add('carded');
+  say(`${title}. ${text}`);
+}
+
+// The first sharp picture is there: whatever is in front of it melts away.
+async function appear() {
+  if (session.state !== 'live' || root.classList.contains('sharp')) return;
+  const dot = $(root.classList.contains('carded') ? 'card' : 'hero').querySelector('.dot').getBoundingClientRect();
+  const hadStills = scene.isOpen;
+  root.classList.add('sharp');
+  if (!isCalm()) {
+    if (!hadStills) {
+      // Nothing was shown before, so the dot opens right onto it.
+      root.classList.remove('sharp');
+      root.classList.add('through');
+      await openUp(true);
+      root.classList.add('sharp');
+      root.classList.remove('through');
+    } else {
+      $('screen').animate([{ filter: 'blur(26px)', transform: 'scale(1.03)' }, { filter: 'blur(0)', transform: 'none' }],
+        { duration: 1000, easing: 'cubic-bezier(.3, 0, .3, 1)' });
+    }
+  }
+  if (session.state !== 'live') { show(session.state); return; }
+  document.title = '● Live — screc';
+  player.watch(true);
+  player.showState();
+  say('Live.');
+  document.activeElement?.blur();
+  if (hadStills) fly(dot);
+  setTimeout(() => {
+    if (!root.classList.contains('sharp')) return;
+    root.classList.remove('carded', 'opening', 'opened');
+    scene.stop();
+    scene.close();
+  }, 1000);
+}
+
+// The dot goes on as the light in the LIVE badge.
+function fly(from) {
+  if (isCalm()) return;
+  const target = $('badge').querySelector('.dot'), to = target.getBoundingClientRect(), spark = $('spark');
+  const at = box => `translate(${box.x + box.width / 2 - 5}px, ${box.y + box.height / 2 - 5}px) scale(${box.width / 10})`;
+  spark.hidden = false;
+  target.style.visibility = 'hidden';
+  spark.animate([{ transform: at(from) }, { transform: at(to) }], { duration: 850, easing: 'cubic-bezier(.6, 0, .2, 1)' })
+    .finished.catch(() => {}).then(() => { spark.hidden = true; target.style.visibility = ''; });
+}
+
+// MARK: Who
+
+function showName() {
+  const name = session.name || 'You';
+  $('who-name').textContent = name;
+  $('who').setAttribute('aria-label', session.name ? `${name}, your name and connection` : 'Your name and connection');
+  $('letter').textContent = [...name][0].toUpperCase();
+  $('verified').toggleAttribute('hidden', !session.isVerified);
+  $('rename-row').hidden = session.isVerified;
+  $('rename').value = session.name;
+  $('log-out').textContent = session.isVerified ? 'Log out' : 'Forget me on this device';
+}
+
+async function logOut() {
+  await session.logOut();
+  location.reload();
 }
 
 // MARK: Start
 
-function begin() {
-  isPaused = false;
-  session.start($('name').value.trim());
-}
-
 async function main() {
+  scene = new Scene($('scene'), $('plain'), $('logo').querySelector('.dot'),
+    size => player?.placeOf(size) ?? { x: 0, y: 0, width: root.clientWidth, height: innerHeight });
+  scene.start();
   // A page around this one could show its own words next to it, or have clicks land here.
   if (window.top !== window) { show('framed'); return; }
+  login = await comeBack();
+  hasTriedLogin = !!login;
   try {
     link = parseLink(location.hash.slice(1));
   } catch (error) {
@@ -162,45 +235,41 @@ async function main() {
   if (!await isSupported()) { show('unsupported'); return; }
 
   session = await Session.create(link);
+  session.name = session.saved.name;
+  session.isVerified = session.saved.isVerified === true;
+  player = new Player(session);
   $('code-tiles').replaceChildren(...[...session.code].map(letter => {
     const tile = document.createElement('span');
     tile.textContent = letter;
     return tile;
   }));
   $('code-tiles').setAttribute('aria-label', [...session.code].join(' '));
-  $('d-code').textContent = session.code;
-  $('name').value = $('rename').value = session.saved.name;
-  $('mode').hidden = !Playback.isAdjustable;
+  $('d-code').textContent = session.code.replace(/(.{4})/, '$1 ');
+  $('name').value = session.isVerified ? '' : session.name;
+  showName();
 
   session.onState = state => {
-    if (state === 'live') { $('rename').value = session.name; wake(); }
-    else if (state !== 'reconnecting') {
-      isPaused = false;
-      $('slow').hidden = $('count').hidden = $('details').hidden = true;
-      $('info').setAttribute('aria-expanded', false);
-      video.srcObject = null;
+    if (state !== 'live' && state !== 'reconnecting') {
+      player.stop();
+      document.title = 'Watch live — screc';
     }
+    if (state === 'live' || state === 'waiting') showName();
+    if (state === 'waiting' && session.isVerified) hasTriedLogin = false;  // it works
+    if (state === 'ended') scene.picture = null;
     show(state);
   };
-  session.onTrack = ({ streams, track }) => {
-    if (playback?.peer !== session.peer) {
-      playback?.stop();
-      playback = new Playback(session.peer);
-      applyQuality();
-      isPaused = false;
-      $('slow').hidden = true;  // the Mac says so again if it still is
-    }
-    if (video.srcObject === streams[0]) return;
-    video.srcObject = streams[0];
-    play();
+  session.onStill = picture => {
+    scene.show(picture);
+    stillCame();
+    if (session.state === 'door' || session.state === 'waiting') openUp();
   };
+  session.onLoginFailed = () => { login = {}; if (session.state === 'door') atDoor(turn); };
+  session.onTrack = event => player.take(event);
   session.onNotice = notice => {
     switch (notice.t) {
-      case 'paused': isPaused = true; updateVeil(); break;
-      case 'resumed': isPaused = false; updateVeil(); break;
-      // Apps older than this notice do not send it.
-      case 'quality': suggestsQuality = notice.on === true; applyQuality(); break;
-      case 'slow': $('slow').hidden = !notice.on; break;
+      case 'paused': player.isHostPaused = true; player.showState(); say('Paused by the person recording.'); break;
+      case 'resumed': player.isHostPaused = false; player.showState(); break;
+      case 'slow': player.isSlow = notice.on === true; player.showState(); break;
       case 'viewers':
         $('count').hidden = false;
         $('viewers').textContent = notice.n;
@@ -208,28 +277,22 @@ async function main() {
         break;
     }
   };
+  player.onPicture = appear;
 
-  $('form').addEventListener('submit', event => { event.preventDefault(); begin(); });
-  $('action').addEventListener('click', begin);
-  $('unmute').addEventListener('click', toggleSound);
-  $('mute').addEventListener('click', toggleSound);
-  $('full').addEventListener('click', toggleFullScreen);
-  for (const [button, isQuality] of [['realtime', false], ['quality', true]]) {
-    $(button).addEventListener('click', () => { session.wantsQuality = isQuality; applyQuality(); });
-  }
-  $('info').addEventListener('click', () => {
-    $('details').hidden = !$('details').hidden;
-    $('info').setAttribute('aria-expanded', !$('details').hidden);
+  $('form').addEventListener('submit', event => {
+    event.preventDefault();
+    setBusy(true);
+    session.ask({ name: $('name').value.trim() });
   });
+  $('discord').addEventListener('click', () => logIn(session));
+  $('action').addEventListener('click', () => { if (session) session.start(); });
   $('rename').addEventListener('change', () => {
-    $('name').value = $('rename').value;
-    session.rename($('name').value.trim());
+    session.rename($('rename').value.trim());
+    $('name').value = session.name;
+    showName();
   });
-  for (const type of ['pointermove', 'pointerdown', 'keydown']) $('player').addEventListener(type, wake);
-  setInterval(measure, 1000);
-
-  // Who has watched here before does not have to click again.
-  if (session.saved.watched) begin(); else { show('ready'); if (matchMedia('(pointer: fine)').matches) $('name').focus(); }
+  $('log-out').addEventListener('click', logOut);
+  session.start();
 }
 
 async function isSupported() {

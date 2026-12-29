@@ -4,11 +4,14 @@ import SwiftUI
 /// about it.
 struct ViewersPopoverContent: View {
     enum Action {
-        case allow(LiveProtocol.Visitor), deny(LiveProtocol.Visitor), kick(LiveProtocol.Visitor)
+        case allow(LiveProtocol.Visitor), allowAlways(LiveProtocol.Visitor)
+        case deny(LiveProtocol.Visitor), kick(LiveProtocol.Visitor)
         case copyRecordingLink, copyPermanentLink, stopSharing
     }
 
     var rows: [LiveVisitorList.Row]
+    /// Who has the page open and has not said who they are.
+    var atDoor = 0
     /// Not after *Stop Sharing*, until the next recording.
     var isPermanentLinkOpen: Bool
     var isSharing: Bool
@@ -32,7 +35,11 @@ struct ViewersPopoverContent: View {
             } else {
                 list
             }
-            if rows.contains(where: { $0.state == .waiting }) {
+            if isSharing, atDoor > 0 {
+                note(atDoor == 1 ? "1 person is at the door: they have opened the link and not asked yet."
+                    : "\(atDoor) people are at the door: they have opened the link and not asked yet.")
+            }
+            if rows.contains(where: { $0.state == .waiting && $0.account == nil }) {
                 note("People choose their names themselves. If in doubt, ask for the code: they see it on their page.")
             }
             Divider()
@@ -52,7 +59,7 @@ struct ViewersPopoverContent: View {
         }
         .controlSize(.small)
         .padding(12)
-        .frame(width: 340)
+        .frame(width: 360)
         .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -71,11 +78,7 @@ struct ViewersPopoverContent: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .help(Text(verbatim: Self.name(row)))
-                    Text(verbatim: row.code)
-                        .font(.system(.caption, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .fixedSize()
-                        .accessibilityLabel("Code \(row.code.map(String.init).joined(separator: " "))")
+                    LiveIdentity(code: row.code, account: row.account)
                     Spacer(minLength: 0)
                     controls(row)
                         .fixedSize()
@@ -95,7 +98,13 @@ struct ViewersPopoverContent: View {
             Button("Deny") { perform(.deny(row.visitor)) }
                 .accessibilityLabel("Deny \(Self.name(row))")
                 .help("They cannot ask again during this recording")
+            if row.account != nil {
+                Button("Always Allow") { perform(.allowAlways(row.visitor)) }
+                    .accessibilityLabel("Always allow \(Self.name(row))")
+                    .help("This Discord account need not ask in future recordings either")
+            }
             Button("Allow") { perform(.allow(row.visitor)) }
+                .help("For this recording")
                 .accessibilityLabel("Allow \(Self.name(row))")
         case .connected(_, let since):
             TimelineView(.periodic(from: .now, by: 1)) { _ in

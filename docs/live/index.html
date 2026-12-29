@@ -4,93 +4,126 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <!-- GitHub Pages sends no headers of ours. The relays are those in relays.js; a test compares them. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src blob: mediastream:; connect-src 'self' wss://relay.primal.net wss://relay.snort.social wss://nos.lol wss://relay.nostr.net wss://relay.ditto.pub wss://offchain.pub; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; img-src 'self'; media-src blob: mediastream:; connect-src 'self' wss://relay.primal.net wss://relay.snort.social wss://nos.lol wss://relay.nostr.net wss://relay.ditto.pub wss://offchain.pub; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#04060b">
 <title>Watch live — screc</title>
 <link rel="icon" href="icon.svg">
 <link rel="stylesheet" href="live.css">
 <script type="module" src="app.js"></script>
 </head>
-<body>
+<body data-state="connecting">
 
-<header>
-  <a class="brand" href="/" target="_blank" rel="noopener">screc</a>
-</header>
-
-<main id="card" hidden>
-  <p class="tc" id="eyebrow"></p>
-  <h1><span id="title"></span><span class="dot">.</span></h1>
-  <p class="lede" id="text" aria-live="polite"></p>
-
-  <div id="code" hidden>
-    <p class="code" id="code-tiles"></p>
-    <p class="hint">Your code. It has to be the same on their screen.</p>
+<section id="player" aria-label="Live recording">
+  <div id="screen">
+    <video id="video" playsinline disablepictureinpicture></video>
+    <video id="replay" playsinline disablepictureinpicture aria-hidden="true"></video>
   </div>
-
-  <form id="form" hidden>
-    <label for="name">Your name</label>
-    <input id="name" maxlength="40" autocomplete="name" autocapitalize="words" spellcheck="false" placeholder="So they know who is watching" enterkeyhint="go">
-    <button class="btn primary" type="submit">Watch</button>
-  </form>
-  <button class="btn primary" id="action" type="button" hidden></button>
-
-  <p class="hint" id="note" hidden></p>
-</main>
-
-<section id="player" aria-label="Live recording" hidden>
-  <video id="video" playsinline disablepictureinpicture></video>
-
-  <div id="veil" role="status" hidden>
+  <div id="veil" hidden>
     <p id="veil-title"></p>
     <p id="veil-text"></p>
   </div>
-  <p id="slow" role="status" hidden>Your connection is too slow for video. New pictures come only now and then.</p>
-  <button id="unmute" type="button" hidden>
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9z"/><path class="line" d="m17 9 5 6m0-6-5 6"/></svg>
-    Turn sound on
-  </button>
+</section>
 
-  <div id="bar">
-    <span class="badge" id="badge">LIVE</span>
-    <span class="count" id="count" hidden>
+<canvas id="scene" aria-hidden="true"></canvas>
+<canvas id="plain" width="32" height="18" aria-hidden="true" hidden></canvas>
+<div id="grain" aria-hidden="true"></div>
+
+<main id="stage">
+  <div id="hero" class="busy brief">
+    <p class="logo" id="logo" role="img" aria-label="REC"><i class="dot"></i><b>REC</b></p>
+    <div id="progress" aria-hidden="true"></div>
+    <h1 id="title">connecting…</h1>
+    <p id="text"></p>
+    <button class="btn primary" id="action" type="button" hidden></button>
+  </div>
+
+  <div id="card" aria-labelledby="card-title" role="group">
+    <p class="logo" aria-hidden="true"><i class="dot"></i><b>REC</b></p>
+    <h2 id="card-title"></h2>
+    <p id="card-text"></p>
+    <form id="form">
+      <label class="unseen" for="name">Your name</label>
+      <input id="name" maxlength="40" autocomplete="name" autocapitalize="words" spellcheck="false" placeholder="Your name" enterkeyhint="go">
+      <button class="btn primary" type="submit">Ask to watch</button>
+      <div id="or" hidden><span>or</span></div>
+      <button class="btn" id="discord" type="button" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.3 5.3A17 17 0 0 0 15.1 4l-.5 1.100a15.6 15.6 0 0 0-5.2 0L8.9 4a17 17 0 0 0-4.2 1.300C2 9.3 1.3 13.2 1.6 17a17 17 0 0 0 5.2 2.600l1.1-1.800c-.6-.2-1.2-.5-1.7-.8l.4-.3a12.1 12.1 0 0 0 10.8 0l.4.3c-.5.3-1.1.6-1.7.8l1.1 1.800a17 17 0 0 0 5.2-2.600c.4-4.4-.8-8.3-3.1-11.700zM8.6 14.700c-1 0-1.9-1-1.9-2.100s.8-2.1 1.9-2.1 1.9 1 1.9 2.1-.8 2.1-1.9 2.100zm6.8 0c-1 0-1.9-1-1.9-2.100s.8-2.1 1.9-2.1 1.9 1 1.9 2.1-.8 2.1-1.9 2.100z"/></svg>
+        Log in with Discord
+      </button>
+    </form>
+    <div id="code" hidden>
+      <p class="code" id="code-tiles"></p>
+      <p class="hint">Your code. It has to be the same on their screen.</p>
+    </div>
+  </div>
+
+  <footer>
+    <p>Encrypted all the way from their Mac to you. While you watch, you can both learn each other’s internet address. <a href="/privacy" target="_blank" rel="noopener">Privacy</a> · <a href="/" target="_blank" rel="noopener">screc.app</a></p>
+  </footer>
+</main>
+
+<div id="controls" role="group" aria-label="Player" hidden>
+  <div class="corner left">
+    <span class="badge" id="badge"><i class="dot"></i><span id="badge-text">LIVE</span></span>
+    <span class="chip" id="count" hidden>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path class="line" d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
       <span id="viewers"></span>
     </span>
-    <span class="space"></span>
-    <div class="switch" id="mode" role="group" aria-label="Playback" hidden>
-      <button type="button" id="realtime" aria-pressed="true" title="As close to live as possible">Realtime</button>
-      <button type="button" id="quality" aria-pressed="false" title="Three seconds behind, and smooth on a shaky connection">Quality</button>
+  </div>
+
+  <div class="corner right">
+    <button class="chip" id="who" type="button" aria-expanded="false" aria-controls="menu">
+      <span id="letter" aria-hidden="true"></span><span id="who-name"></span>
+      <svg id="verified" viewBox="0 0 24 24" role="img" aria-label="Checked with Discord" hidden><path d="m12 2 2.6 2 3.2-.2 1 3.1 2.7 1.800L20.5 12l1 3.3-2.7 1.8-1 3.1-3.2-.2L12 22l-2.6-2-3.2.2-1-3.1-2.7-1.800L3.5 12l-1-3.3 2.7-1.8 1-3.1 3.2.2z"/><path class="tick" d="m8 12.2 2.7 2.700L16 9.5"/></svg>
+    </button>
+    <div id="menu" hidden>
+      <div id="rename-row"><label for="rename">Your name</label>
+        <input id="rename" maxlength="40" autocomplete="off" spellcheck="false" enterkeyhint="done"></div>
+      <button class="btn" id="log-out" type="button"></button>
+      <dl aria-label="Connection">
+        <dt>Picture</dt><dd id="d-size">–</dd>
+        <dt>Bitrate</dt><dd id="d-rate">–</dd>
+        <dt>Delay</dt><dd id="d-delay">–</dd>
+        <dt>Lost</dt><dd id="d-loss">–</dd>
+        <dt>Path</dt><dd id="d-path">–</dd>
+        <dt>Your code</dt><dd id="d-code">–</dd>
+      </dl>
     </div>
-    <button class="icon" id="mute" type="button" aria-label="Mute" aria-pressed="false">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9z"/><path class="line on" d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/><path class="line off" d="m17 9 5 6m0-6-5 6"/></svg>
+  </div>
+
+  <div id="bar">
+    <button class="icon" id="back" type="button" aria-label="Back 10 seconds" aria-keyshortcuts="ArrowLeft" title="Back 10 seconds (←)">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path class="line" d="M4.5 8.500A8.7 8.7 0 1 1 3.3 13M4 4v4.800h4.8"/><text x="12.2" y="16">10</text></svg>
     </button>
-    <button class="icon" id="info" type="button" aria-label="Details" aria-expanded="false" aria-controls="details">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><circle class="line" cx="12" cy="12" r="9"/><path class="line" d="M12 11v6"/><circle cx="12" cy="7.5" r="1.2"/></svg>
+    <button class="icon big" id="pause" type="button" aria-label="Pause" aria-keyshortcuts="Space" title="Pause (space)">
+      <svg class="when-playing" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="5" width="4.2" height="14" rx="1.3"/><rect x="13.8" y="5" width="4.2" height="14" rx="1.3"/></svg>
+      <svg class="when-paused" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.300v13.400a1 1 0 0 0 1.5.9l10.7-6.700a1 1 0 0 0 0-1.800L9.5 4.400A1 1 0 0 0 8 5.300z"/></svg>
     </button>
-    <button class="icon" id="full" type="button" aria-label="Full screen">
+    <button class="go-live" id="live" type="button" aria-label="Back to live" aria-keyshortcuts="L" title="Back to live (L)"><i class="dot"></i>Live</button>
+    <span class="rule"></span>
+    <button class="icon" id="mute" type="button" aria-label="Sound" aria-pressed="true" aria-keyshortcuts="M" title="Sound (M)">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9z"/><path class="line on" d="M16.5 8.500a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/><path class="line off" d="m17 9 5 6m0-6-5 6"/></svg>
+    </button>
+    <button class="icon" id="zoom" type="button" aria-label="Fill the screen" aria-pressed="false" aria-keyshortcuts="Z" title="Fill the screen (Z)">
+      <svg class="when-contained" viewBox="0 0 24 24" aria-hidden="true"><rect class="line" x="3" y="4" width="18" height="16" rx="2.5"/><path class="line" d="M7 12h10M9.5 9.3 6.8 12l2.7 2.700M14.5 9.300l2.7 2.7-2.7 2.7"/></svg>
+      <svg class="when-covering" viewBox="0 0 24 24" aria-hidden="true"><rect class="line" x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 8.500h18v7H3z" opacity=".55"/></svg>
+    </button>
+    <button class="icon" id="full" type="button" aria-label="Full screen" aria-keyshortcuts="F" title="Full screen (F)">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path class="line" d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg>
     </button>
   </div>
+</div>
 
-  <aside id="details" hidden>
-    <dl>
-      <dt>Picture</dt><dd id="d-size">–</dd>
-      <dt>Bitrate</dt><dd id="d-rate">–</dd>
-      <dt>Delay</dt><dd id="d-delay">–</dd>
-      <dt>Lost</dt><dd id="d-loss">–</dd>
-      <dt>Path</dt><dd id="d-path">–</dd>
-      <dt>Your code</dt><dd id="d-code">–</dd>
-    </dl>
-    <label for="rename">Your name</label>
-    <input id="rename" maxlength="40" autocomplete="off" spellcheck="false" enterkeyhint="done">
-  </aside>
-</section>
-
-<footer>
-  <p>Encrypted all the way from their Mac to you. While you watch, you can both learn each other’s internet address. <a href="/privacy" target="_blank" rel="noopener">Privacy</a></p>
-</footer>
+<p id="slow" class="notice" role="status" hidden>Your connection is too slow for video. New pictures come only now and then.</p>
+<button id="unmute" class="notice" type="button" hidden>
+  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9z"/><path class="line" d="m17 9 5 6m0-6-5 6"/></svg>
+  Turn sound on
+</button>
+<i class="dot" id="spark" aria-hidden="true" hidden></i>
+<p class="unseen" id="status" role="status"></p>
 
 <noscript><p class="noscript">This page needs JavaScript to play a live recording.</p></noscript>
 </body>

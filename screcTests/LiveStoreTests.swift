@@ -29,35 +29,51 @@ final class LiveStoreTests: XCTestCase {
 
         var again = LiveStore(file: file)
         XCTAssertEqual(again.permanentLink().link.url, link)
-        again.remember([VisitorKey(P256.KeyAgreement.PrivateKey().publicKey): "Zoe"])
+        again.update { $0.alwaysAllowed = ["1": "Zoe"] }
         let new = again.resetLink().link.url
         XCTAssertNotEqual(new, link)
         var last = LiveStore(file: file)
         XCTAssertEqual(last.permanentLink().link.url, new)
-        XCTAssertTrue(last.remembered.isEmpty, "whoever knew the old link has to ask again")
+        XCTAssertEqual(last.contents.alwaysAllowed, ["1": "Zoe"], "they need the new link, but not to ask")
         XCTAssertEqual(try mode(), 0o600)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: file.deletingLastPathComponent().path),
                        ["live.json"], "nothing temporary left over")
     }
 
-    func testRemembersVisitorsAndTURN() throws {
-        let visitors = [VisitorKey(P256.KeyAgreement.PrivateKey().publicKey): "Zoe",
-                        VisitorKey(P256.KeyAgreement.PrivateKey().publicKey): "Ümit"]
+    func testRemembersAccountsAndTURN() throws {
+        let accounts = ["1": "Zoe", "2": "Ümit"]
         let turn = LiveStore.TURN(host: "turn.example.com", port: 3478, user: "u", password: "p", isShared: true)
         var store = LiveStore(file: file)
-        store.remember(visitors)
+        store.update { $0.alwaysAllowed = accounts }
         store.update { $0.turn = turn }
-        XCTAssertEqual(LiveStore(file: file).remembered, visitors)
+        XCTAssertEqual(LiveStore(file: file).contents.alwaysAllowed, accounts)
         XCTAssertEqual(LiveStore(file: file).contents.turn, turn)
-        store.remember([:])
-        XCTAssertEqual(LiveStore(file: file).remembered, [:])
+        store.update { $0.alwaysAllowed = [:] }
+        XCTAssertEqual(LiveStore(file: file).contents.alwaysAllowed, [:])
         XCTAssertEqual(LiveStore(file: file).contents.turn, turn)
+    }
+
+    /// As screc wrote it when it remembered browsers instead of accounts.
+    func testAFileFromBeforeKeepsLinkAndTURN() throws {
+        let turn = LiveStore.TURN(host: "turn.example.com", port: 3478, user: "u", password: "p", isShared: true)
+        var store = LiveStore(file: file)
+        let link = store.permanentLink().link.url
+        store.update { $0.turn = turn }
+        var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        fields["alwaysAllowed"] = nil
+        fields["remembered"] = ["BKey": "Zoe"]
+        try JSONSerialization.data(withJSONObject: fields).write(to: file)
+        var old = LiveStore(file: file)
+        XCTAssertEqual(old.permanentLink().link.url, link)
+        XCTAssertEqual(old.contents.turn, turn)
+        XCTAssertEqual(old.contents.alwaysAllowed, [:])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path + ".damaged"))
     }
 
     func testADamagedFileIsSetAside() throws {
         var store = LiveStore(file: file)
         _ = store.permanentLink()
-        for damaged in ["", "{", "[]", #"{"remembered":3}"#] {
+        for damaged in ["", "{", "[]", #"{"link":3}"#, #"{"turn":3}"#, #"{"alwaysAllowed":3}"#] {
             try Data(damaged.utf8).write(to: file)
             var fresh = LiveStore(file: file)
             XCTAssertEqual(fresh.contents, .init())

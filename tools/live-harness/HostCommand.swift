@@ -18,10 +18,11 @@ import Foundation
 ///   --noise <share>        how much of the picture's noise band to stream, default 0.1. All of
 ///                          it needs several Mbit/s even at the worst quality
 ///   --keys <file>          of the permanent link; made if missing, so that a link outlives this
-///   --quality              viewers start with a buffer
+///   --no-stills            no blurred preview before somebody is let in
 ///   --silent               a recording without sound
 ///   --beeps                sound only in the first 200 ms of each second
-/// Commands: pause, resume, allow <code>, deny <code>, kick <code>, stop-sharing,
+/// "test-<id>-<name>-<anything>" is a valid Discord login here, anything else is not.
+/// Commands: pause, resume, allow <code> [always], forget <account>, deny <code>, kick <code>, stop-sharing,
 ///   link, limit <kbit/s> <loss %>, times, metrics, end, quit
 @MainActor
 enum HostCommand {
@@ -63,18 +64,27 @@ enum HostCommand {
             source: source,
             configuration: .init(
                 permanentLink: permanent, viewerLimit: option("viewers").flatMap(Int.init) ?? 5,
-                startsInQuality: { [startsInQuality = options.contains("--quality")] in startsInQuality },
+                verify: { login, _, _ in
+                    try? await Task.sleep(for: .milliseconds(300))
+                    let parts = login.code.split(separator: "-", maxSplits: 3).map(String.init)
+                    guard parts.count >= 3, parts[0] == "test" else { return nil }
+                    return LiveAccount(id: parts[1], name: parts[2])
+                },
+                showsStills: { [showsStills = !options.contains("--no-stills")] in showsStills },
                 format: .init(fps: config.maxFPS, bitrate: config.encodedVideoBitrate,
                               gains: options.contains("--silent") ? [:] : [.systemAudio: 1, .microphone: 0.5],
                               audioChannels: config.audioChannels),
                 servers: servers,
                 relays: option("relays")?.split(separator: ",").map(String.init),
                 now: { Date().addingTimeInterval(offset) }),
-            onRenamed: { emit(["event": "renamed", "name": $1]) },
+            onRenamed: { emit(["event": "renamed", "name": $0.name]) },
             onStatus: { status in
                 latest.set(status)
                 emit(["event": "status", "relays": status.relays, "encoding": status.isEncoding,
                       "bitrate": status.bitrate, "waiting": status.waiting.map { $0.code },
+                      "door": status.knocking,
+                      "accounts": status.waiting.map { $0.account?.id ?? "" },
+                      "waiting_names": status.waiting.map(\.name),
                       "names": status.viewers.map(\.name), "viewers": status.viewers.map(\.code),
                       "tiers": status.viewers.map(\.tier.rawValue)])
             })
@@ -87,7 +97,8 @@ enum HostCommand {
             switch words.first {
             case "pause": engine.pause()
             case "resume": engine.resume()
-            case "allow": waiting.map { session.allow($0.visitor) }
+            case "allow": waiting.map { session.allow($0.visitor, always: words.last == "always") }
+            case "forget": session.forget(account: words.last ?? "")
             case "deny": waiting.map { session.deny($0.visitor) }
             case "kick":
                 latest.value.viewers.first { $0.code == words.last }.map { session.kick($0.visitor) }
@@ -199,6 +210,8 @@ private final class ObservedSource: LiveSource, @unchecked Sendable {
         }
 
         func frame(_ pixels: CVPixelBuffer, capturedAt time: CMTime) {
+            // Looks at a frame now and then, which says nothing about the stream.
+            guard !(tap is LiveStills) else { return tap.frame(pixels, capturedAt: time) }
             // The recording gets to see this, too, but it is thrown away here.
             pixels.keepNoise(source.noise)
             source.lock.withLock { source.frames.append((SyntheticSource.number(in: pixels), time.seconds)) }

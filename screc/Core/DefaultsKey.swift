@@ -38,7 +38,7 @@ enum DefaultsKey {
     static let recordingsMarkedSince = "recordingsMarkedSince"
     static let liveStreamingEnabled = "liveStreamingEnabled"
     static let liveViewerLimit = "liveViewerLimit"
-    static let liveStartsInQuality = "liveStartsInQuality"
+    static let liveShowsStills = "liveShowsStills"
 }
 
 /// Read-side helpers with defaults that match the SwiftUI `@AppStorage`
@@ -130,9 +130,9 @@ enum Prefs {
     static var liveStreamingEnabled: Bool {
         UserDefaults.standard.bool(forKey: DefaultsKey.liveStreamingEnabled)
     }
-    /// Viewers start about three seconds behind, but smoother. They can switch themselves.
-    static var liveStartsInQuality: Bool {
-        UserDefaults.standard.bool(forKey: DefaultsKey.liveStartsInQuality)
+    /// People who have not been let in yet see a blurred preview.
+    static var liveShowsStills: Bool {
+        (UserDefaults.standard.object(forKey: DefaultsKey.liveShowsStills) as? Bool) ?? true
     }
     static var liveViewerLimit: Int {
         let limit = UserDefaults.standard.integer(forKey: DefaultsKey.liveViewerLimit)

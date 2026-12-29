@@ -136,7 +136,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             describeZones(look, on: button)
             // After the layout: their zones may have moved.
             agentPopover?.refresh()
-            liveItem?.refreshPopover(at: place(of: .viewers) ?? place(of: .link))
+            liveItem?.refreshPopover(at: place(of: .viewers))
         }
         if look.phase != .recording {
             closePopovers()
@@ -286,11 +286,11 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     private func label(of zone: StatusZones.Zone, _ look: Look) -> String {
         switch zone {
         case .viewers:
-            var parts: [String] = []
-            if look.zones.viewers > 0 { parts.append("\(look.zones.viewers) watching live") }
+            var parts = [look.zones.viewers > 0 ? "\(look.zones.viewers) watching live" : "Nobody is watching live"]
             if look.zones.waiting > 0 {
                 parts.append("\(look.zones.waiting) waiting to be let in")
             }
+            if look.zones.atDoor > 0 { parts.append("\(look.zones.atDoor) at the door") }
             return parts.joined(separator: ", ")
         case .link:
             return switch look.zones.link {

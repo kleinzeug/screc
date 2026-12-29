@@ -1,8 +1,38 @@
 // How the picture and sound are played: how much is buffered, and what the details say.
 
-const goal = 3000;        // Quality; browsers take up to 4000
+const goal = 3000;        // on a shaky connection; browsers take up to 4000
 const interval = 250;
 const tolerance = 170;    // Chrome takes about 100 for in step, and would not let go below
+
+// Decides when. Live is worth more than smooth, until the picture keeps getting stuck; and it
+// is not tried again right away on a line that has just failed.
+export class Patience {
+  isShaky = false;
+  #freezes = [];
+  #calm = 60_000;
+  #changed = -Infinity;
+
+  // Once a second. The change itself makes pictures stop, which does not count.
+  note(freezes, time = performance.now()) {
+    if (time - this.#changed < 8000) return this.isShaky;
+    for (let n = 0; n < Math.min(freezes, 2); n++) this.#freezes.push(time);
+    const last = this.#freezes.at(-1) ?? -Infinity;
+    if (!this.isShaky) {
+      this.#freezes = this.#freezes.filter(freeze => time - freeze < 20_000);
+      if (this.#freezes.length >= 2) this.#change(true, time);
+    } else if (time - Math.max(last, this.#changed) >= this.#calm) {
+      this.#calm = Math.min(2 * this.#calm, 16 * 60_000);
+      this.#change(false, time);
+    }
+    return this.isShaky;
+  }
+
+  #change(isShaky, time) {
+    this.isShaky = isShaky;
+    this.#changed = time;
+    this.#freezes = [];
+  }
+}
 
 // Browsers cannot be told to buffer more all at once: they stretch sound slowly but hold
 // the picture back at once, which puts them seconds apart. So the sound leads, and the

@@ -5,7 +5,7 @@ import SwiftUI
 struct LiveSettingsSection: View {
     @EnvironmentObject private var live: LiveController
     @State private var limit = Prefs.liveViewerLimit
-    @State private var startsInQuality = Prefs.liveStartsInQuality
+    @State private var showsStills = Prefs.liveShowsStills
     @State private var format = Self.savedFormat
     @State private var asksForReset = false
     @State private var isCopied = false
@@ -19,9 +19,9 @@ struct LiveSettingsSection: View {
             caption("While you record, people with a link can watch in their browser. Picture and sound go directly from this Mac to them, so everyone who gets in learns your internet address. Public relay servers and a server of Cloudflare help to connect: they see your internet address, but not what you stream. Without a recording screc connects to nothing.")
             if live.isEnabled {
                 link
-                start
+                preview
                 viewers
-                RememberedVisitors(isExpanded: showsEverything)
+                AllowedAccounts(isExpanded: showsEverything)
                 TURNSettings(saved: live.turn, isExpanded: showsEverything)
             }
             caption("Changes in this section apply immediately — Revert and Cancel do not undo them. Switching it off during a recording disconnects everyone; the recording goes on.")
@@ -50,23 +50,20 @@ struct LiveSettingsSection: View {
                         Button("Reset", role: .destructive) { live.resetPermanentLink() }
                         Button("Cancel", role: .cancel) {}
                     } message: {
-                        Text("The old link stops working for good and whoever is watching through it is disconnected. Everybody needs the new link and has to be let in again.")
+                        Text("The old link stops working for good and whoever is watching through it is disconnected. Everybody needs the new link, also the accounts you always allow.")
                     }
             }
             .controlSize(.small)
         }
-        caption("Works for every recording. You let each new person in once. The link button in the menu bar copies another one, for the current recording only: it lets in whoever has it.")
+        caption("Works for every recording. The link button in the menu bar copies another one, for the current recording only. With either, everyone has to ask, and you let them in for that recording.")
     }
 
-    @ViewBuilder private var start: some View {
-        Picker("Viewers start with", selection: $startsInQuality) {
-            Text("Realtime").tag(false)
-            Text("Quality").tag(true)
-        }
-        .onChange(of: startsInQuality) {
-            UserDefaults.standard.set(startsInQuality, forKey: DefaultsKey.liveStartsInQuality)
-        }
-        caption("Realtime shows what happens at once and skips what arrives late. Quality is about three seconds behind and smoother. Everyone can switch on their page.")
+    @ViewBuilder private var preview: some View {
+        Toggle("Blurred preview before you allow someone", isOn: $showsStills)
+            .onChange(of: showsStills) {
+                UserDefaults.standard.set(showsStills, forKey: DefaultsKey.liveShowsStills)
+            }
+        caption("Whoever opens a link sees a few blurred spots of color of what you record, 32 by 18 pixels, renewed every few seconds. Nothing can be read in it.")
     }
 
     @ViewBuilder private var viewers: some View {
@@ -92,24 +89,22 @@ struct LiveSettingsSection: View {
     }
 }
 
-private struct RememberedVisitors: View {
+private struct AllowedAccounts: View {
     @EnvironmentObject private var live: LiveController
     @State var isExpanded = false
 
     var body: some View {
-        if live.remembered.isEmpty {
-            LabeledContent("People you let in", value: "Nobody yet")
+        if live.alwaysAllowed.isEmpty {
+            LabeledContent("People you always allow", value: "Nobody yet")
         } else {
-            DisclosureGroup("People you let in (\(live.remembered.count))", isExpanded: $isExpanded) {
-                ForEach(live.rememberedVisitors, id: \.key) { visitor in
-                    let name = visitor.name.isEmpty ? "No name" : visitor.name
+            DisclosureGroup("People you always allow (\(live.alwaysAllowed.count))", isExpanded: $isExpanded) {
+                ForEach(live.allowedAccounts, id: \.id) { account in
+                    let name = account.name.isEmpty ? "No name" : account.name
                     HStack(spacing: 8) {
                         Text(verbatim: name).lineLimit(1)
-                        Text(verbatim: visitor.code)
-                            .font(.system(.caption, design: .monospaced))
-                            .foregroundStyle(.secondary)
+                        LiveIdentity(code: "", account: account)
                         Spacer()
-                        Button("Remove") { live.forget(visitor.key) }
+                        Button("Remove") { live.forget(account: account.id) }
                             .controlSize(.small)
                             .accessibilityLabel("Remove \(name)")
                             .help("They have to ask again next time. Whoever is watching stays.")

@@ -4,7 +4,11 @@
 //   node tools/live-e2e/run.mjs --suite core [--only <words in a test's name>]
 //   node tools/live-e2e/run.mjs --suite public-smoke     one join through real relays
 //   LIVE_SHOTS=<folder> node tools/live-e2e/run.mjs --suite page
-//                                                        docs/live in all its states, with screenshots
+//                                                        docs/live in all its states, with screenshots, against
+//                                                        a mock Mac (page/mac.js); needs no LiveHarness
+//   node tools/live-e2e/run.mjs --suite webkit           rewinding in Safari's engine, the same mock Mac
+//   node tools/live-e2e/run.mjs --suite joint            docs/live with LiveHarness as the Mac
+//   --part 1/3 runs a third of a suite, so that several can run side by side
 //   LIVE_APP="$(tools/live-e2e/testapp.sh <scratch>)" node tools/live-e2e/run.mjs --suite app
 //                                                        the real app, sandboxed
 //
@@ -20,6 +24,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { Browser } from './cdp.mjs';
+import { pageSuites } from './page.mjs';
 import { Relay } from './relay.mjs';
 
 const argument = name => process.argv[process.argv.indexOf(`--${name}`) + 1 || Infinity];
@@ -51,6 +56,8 @@ async function until(condition, seconds, what) {
 class Host {
   status = { viewers: [], waiting: [], tiers: [], relays: 0 };
   history = [];
+  // Lets in whoever asks, for the tests that are about something else.
+  admits = false;
   #replies = [];
 
   static async start(options = []) {
@@ -62,7 +69,7 @@ class Host {
       let event;
       try { event = JSON.parse(line); } catch { return console.log(`     ${line}`); }
       if (!event?.event) return console.log(`     ${line}`);
-      if (event.event === 'status') { host.status = event; host.history.push(event); }
+      if (event.event === 'status') { host.status = event; host.history.push(event); if (host.admits) host.admitAll(); }
       const index = host.#replies.findIndex(reply => reply.name === event.event);
       if (index >= 0) host.#replies.splice(index, 1)[0].resolve(event);
     });
@@ -72,6 +79,7 @@ class Host {
   }
 
   send(command) { this.process.stdin.write(command + '\n'); }
+  admitAll() { for (const code of this.status.waiting) this.send(`allow ${code}`); }
   reply(name) { return new Promise(resolve => this.#replies.push({ name, resolve })); }
   ask(command, name = command) {
     const reply = this.reply(name);
@@ -177,11 +185,12 @@ const advances = async (page, seconds = 1) => {
 };
 const notice = (page, type) => page.evaluate(`(window.viewer?.notices ?? []).filter(n => n.t === '${type}').length`);
 
-// The usual scene: one relay, a host, its link for this recording.
+// The usual scene: one relay, a host that lets everybody in, its link for this recording.
 async function scene(options = [], faults = {}) {
   const relay = Object.assign(await new Relay().start(), faults);
   open.add({ close: () => relay.stop() });
   const host = await Host.start(['--relays', relay.url, ...options]);
+  host.admits = true;
   return { relay, host, link: await host.link() };
 }
 
@@ -296,6 +305,7 @@ const core = {
 
   async 'approval, kicking and the limit'() {
     const { relay, host, link } = await scene(['--viewers', 1]);
+    host.admits = false;
     const page = await watch(relay, host.permanent, 'name=Zoe');
     await until(() => host.status.waiting.length === 1, 5, 'nobody waits');
     await until(() => page.evaluate("window.viewer?.state === 'wait'"), 3, 'page is not told to wait');
@@ -305,7 +315,14 @@ const core = {
     host.send(`allow ${code}`);
     await ready(page);
     check('let in under the chosen name', host.status.names?.[0] === 'Zoe');
+    await page.reload();
+    await sleep(0.3);
+    check('a reload does not ask again', await ready(page) > 0 && !await page.evaluate("viewer.states.includes('door')"));
     const late = await watch(relay, link, 'as=2');
+    await until(() => host.status.waiting.length === 1, 5, 'nobody waits');
+    check('recording link: has to ask, too', await late.evaluate('viewer.offers') === 0);
+    host.admits = true;
+    host.admitAll();
     check('stream full', await until(() => late.evaluate("window.viewer?.state === 'full'"), 5));
     host.send(`kick ${code}`);
     check('kicked, and told so', await until(() => notice(page, 'kicked'), 3));
@@ -324,6 +341,106 @@ const core = {
     check('a new link differs and works', renewed !== link && await ready(await watch(relay, renewed, 'as=5')));
   },
 
+  async 'at the door: counted, and shown a blurred preview'() {
+    const { relay, host, link } = await scene();
+    host.admits = false;
+    const page = await watch(relay, link, 'as=1&knock');
+    await until(() => host.status.door === 1, 5, 'nobody at the door');
+    const stills = () => page.evaluate('viewer.stills');
+    await until(async () => (await stills()).length > 0, 4, 'no still');
+    check('told what comes', await page.evaluate('viewer.doors[0].stills') === true);
+    await sleep(10);
+    const seen = await stills(), gaps = seen.slice(1).map((still, i) => still.at - seen[i].at);
+    check('about one in 3 s, numbers rise', seen.length >= 3 && seen.length <= 5 && Math.min(...gaps) > 2700
+      && seen.every((still, i) => !i || still.n > seen[i - 1].n), gaps.map(Math.round).join(' '));
+    const pixels = Buffer.from(seen[0].p, 'base64url');
+    check('32 x 18 pixels of the picture', pixels.length === 1152 && seen[0].w * 9 === seen[0].h * 16
+      && new Set(pixels).size > 10, `${seen[0].w} x ${seen[0].h}, ${new Set(pixels).size} different bytes`);
+    check('nobody is asked, nothing is encoded, no address given away', !host.history.some(status => status.waiting.length || status.encoding)
+      && await page.evaluate('viewer.offers') === 0);
+    host.send('pause');
+    await sleep(1);
+    const before = (await stills()).length;
+    await sleep(5);
+    check('none during a pause', (await stills()).length === before);
+    host.send('resume');
+    check('and again afterwards', await until(async () => (await stills()).length > before, 5));
+
+    // Together one a second at most, however many there are.
+    const others = [];
+    for (const as of [2, 3, 4, 5]) others.push(await watch(relay, link, `as=${as}&knock`));
+    await until(() => host.status.door === 5, 5, 'not all at the door');
+    await sleep(12);
+    const times = (await Promise.all([page, ...others].map(page => page.evaluate('viewer.stills.map(s => performance.timeOrigin + s.at)'))))
+      .flat().sort((a, b) => a - b).slice(-6);
+    check('five at the door: still one a second', times.length === 6 && times[5] - times[0] > 4500 && times[5] - times[0] < 8000,
+      `${Math.round(times[5] - times[0])} ms for five more`);
+    host.admits = true;
+    await others[0].evaluate('viewer.ask()');
+    const asked = performance.now();
+    check('who asks gets in at once all the same', await until(() => others[0].evaluate('viewer.firstPicture'), 3) > 0, `${Math.round(performance.now() - asked)} ms`);
+    host.send('stop-sharing');
+    await sleep(6);
+    check('nothing is looked at once nobody is there', (await host.ask('metrics')).taps === 0);
+  },
+
+  async 'no preview if it is switched off'() {
+    const { relay, host, link } = await scene(['--no-stills']);
+    const page = await watch(relay, link, 'knock');
+    await until(() => host.status.door === 1, 5, 'nobody at the door');
+    await sleep(3);
+    check('told so, none comes, nothing captured', await page.evaluate('viewer.doors[0].stills === false && !viewer.stills.length')
+      && (await host.ask('metrics')).taps === 0);
+  },
+
+  async 'a picture that stands still is shown once'() {
+    const { relay, link } = await scene(['--frames', 30]);
+    await sleep(1.5);
+    const page = await watch(relay, link, 'knock');
+    await until(() => page.evaluate('window.viewer?.stills.length'), 4, 'no still');
+    await sleep(7);
+    check('one still in 7 s', await page.evaluate('viewer.stills.length') === 1);
+    await page.reload();
+    check('and one after a reload', await until(() => page.evaluate('window.viewer?.stills.length'), 6) === 1);
+  },
+
+  async 'verified accounts'() {
+    const { relay, host, link } = await scene();
+    host.admits = false;
+    const page = await watch(relay, link, 'as=1&discord=wrong');
+    check('a login that fails: told to ask again', await until(() => page.evaluate("window.viewer?.state === 'login'"), 5));
+    check('and nobody is asked about it', !host.history.some(status => status.waiting.length));
+    await page.evaluate("viewer.login = 'test-1-Ada'; viewer.ask()");
+    await until(() => host.status.waiting.length === 1, 6, 'nobody waits');
+    check('waits under the verified name, and is told it', host.status.waiting_names[0] === 'Ada' && host.status.accounts[0] === '1'
+      && await until(() => page.evaluate("viewer.verified === 'Ada'"), 2));
+    host.send(`allow ${host.status.waiting[0]} always`);
+    await ready(page);
+    const waited = host.history.length;
+    const other = await watch(relay, host.permanent, 'as=2&discord=test-1-Ada-second');
+    await ready(other);
+    check('always allowed: another browser gets in without asking', !host.history.slice(waited).some(status => status.waiting.length));
+    host.send(`kick ${await other.evaluate('viewer.code')}`);
+    check('kicked: with all their browsers', await until(async () => await notice(page, 'kicked') && await notice(other, 'kicked'), 3));
+    const third = await watch(relay, link, 'as=3&discord=test-1-Ada-third');
+    check('and does not come back with a third', await until(() => third.evaluate("window.viewer?.state === 'denied'"), 5));
+  },
+
+  async 'a keyframe at least every ten seconds'() {
+    const { relay, link } = await scene();
+    const page = await watch(relay, link);
+    await ready(page);
+    const count = async () => (await page.evaluate('viewer.stats()')).video.keyframes;
+    let last = await count(), at = performance.now(), found = 0;
+    const gaps = [], start = at;
+    while (performance.now() - start < 32000) {
+      const now = await count();
+      if (now > last) { gaps.push((performance.now() - at) / 1000); at = performance.now(); last = now; found++; }
+      await sleep(0.1);
+    }
+    check('never longer than 10 s apart', found >= 3 && Math.max(...gaps) <= 10, gaps.map(gap => gap.toFixed(1)).join(' '));
+  },
+
   async 'relays that misbehave'() {
     const [bad, relay] = [await new Relay().start(), await new Relay().start()];
     const urls = [bad.url, relay.url];
@@ -331,7 +448,9 @@ const core = {
     Object.assign(relay, { copies: 3, delay: 150 });
     open.add({ close: () => relay.stop() });
     await bad.stop();
-    const host = await Host.start(['--relays', urls.join()]);
+    // The first long message is to be the offer.
+    const host = await Host.start(['--relays', urls.join(), '--no-stills']);
+    host.admits = true;
     const page = await watch(relay, await host.link());
     const first = await ready(page);
     check('one relay down, the other slow and repeating itself', first < 3000, `${Math.round(first)} ms`);
@@ -388,6 +507,7 @@ const core = {
     relay.urls = [relay.url];
     for (const one of [wrong, relay]) open.add({ close: () => one.stop() });
     const host = await Host.start(['--relays', [wrong.url, relay.url].join()]);
+    host.admits = true;
     const link = await host.link();
     for (const as of [1, 2, 3]) await ready(await watch(relay, link, `as=${as}`));
     check('refused there, never by the other one', wrong.refused > 0 && relay.refused === 0, `${wrong.refused} and ${relay.refused}`);
@@ -565,6 +685,7 @@ const publicSmoke = {
     const web = await new Relay(urls).start();
     open.add({ close: () => web.stop() });
     const host = await Host.start(['--relays', urls.join()]);
+    host.admits = true;
     await until(() => host.status.relays > 0, 10, 'no relay reachable');
     await until(() => host.status.relays === urls.length, 3);
     const page = await watch(web, await host.link());
@@ -595,7 +716,7 @@ const appSuite = {
   async 'a recording is streamed, whoever starts it'() {
     const relay = await new Relay().start();
     open.add({ close: () => relay.stop() });
-    const options = { liveStreamingEnabled: 'YES', liveRelays: relay.url };
+    const options = { liveStreamingEnabled: 'YES', liveRelays: relay.url, liveTestLogins: 'YES' };
     let app = await App.launch(process.env.LIVE_APP, options);
     const onlyRelay = () => app.sockets().every(socket => socket.includes(`->127.0.0.1:${relay.port} `));
     await app.ask('forget');
@@ -604,13 +725,13 @@ const appSuite = {
     check('switched on, idle: no connection', app.sockets().length === 0, app.sockets().join());
 
     // Opened before the recording.
-    const page = await watch(relay, permanent, 'as=friend&name=Zoe');
+    const page = await watch(relay, permanent, 'as=friend&discord=test-1-Zoe');
     await until(() => relay.clients === 1, 5);
     await app.ask('record');
     await app.until(state => state.waiting.length === 1, 8, 'nobody waits');
     await sleep(1);
     check('recording, unwatched: the relay and nothing else', app.sockets().length === 1 && onlyRelay() && !app.state.encoding, app.sockets().join());
-    await app.ask(`allow ${app.state.waiting[0]}`);
+    await app.ask(`allow-always ${app.state.waiting[0]}`);
     await ready(page);
     check('allowed: sees the recording', await advances(page, 2) > 50, `sockets: ${app.sockets().join(' ')}`);
     const tones = (await page.evaluate('viewer.tones()')).map(tone => Math.round(tone.hertz)).sort((a, b) => a - b);
@@ -630,10 +751,12 @@ const appSuite = {
     // The next one, started by an agent.
     await app.ask('record-as-agent');
     await app.until(state => state.phase === 'recording' && state.relays === 1, 8, 'no recording');
-    const back = await watch(relay, permanent, 'as=friend&name=Zoe');
+    const back = await watch(relay, permanent, 'as=friend&discord=test-1-Zoe');
     const first = await ready(back);
-    check('started by an agent: who was approved gets in without asking', first < 5000 && !(await back.evaluate("viewer.states.includes('wait')")), `${Math.round(first)} ms`);
+    check('started by an agent: who is always allowed gets in without asking', first < 5000 && !(await back.evaluate("viewer.states.includes('wait')")), `${Math.round(first)} ms`);
     const guest = await watch(relay, await app.ask('link'), 'as=guest');
+    await app.until(state => state.waiting.length === 1, 8, 'the recording link lets in whoever has it');
+    await app.ask(`allow ${app.state.waiting[0]}`);
     await ready(guest);
     await app.ask('off');
     check('switched off during a recording: everyone is out', await until(async () => await notice(guest, 'ended') && await notice(back, 'ended'), 3));
@@ -647,15 +770,15 @@ const appSuite = {
     // The session is over before it could report anything.
     await app.ask('stop');
     await app.until(state => state.phase === 'idle' && !state.session, 15, 'not idle');
-    const other = await watch(relay, permanent, 'as=other&name=Kim');
+    const other = await watch(relay, permanent, 'as=other&discord=test-2-Kim');
     await app.ask('record');
     await app.until(state => state.waiting.length === 1, 8, 'nobody waits');
-    await app.ask(`allow ${app.state.waiting[0]}`);
+    await app.ask(`allow-always ${app.state.waiting[0]}`);
     await ready(other);
-    await app.until(state => state.remembered.join() === 'Kim,Zoe', 3, 'not remembered');
+    await app.until(state => state.allowed.join() === 'Kim,Zoe', 3, 'not remembered');
     await app.ask(`kick-and-stop ${await other.evaluate('viewer.code')}`);
     await app.until(state => state.phase === 'idle' && !state.session, 15, 'not idle');
-    check('kicked in the last moment: forgotten all the same', app.state.remembered.join() === 'Zoe', app.state.remembered.join());
+    check('kicked in the last moment: forgotten all the same', app.state.allowed.join() === 'Zoe', app.state.allowed.join());
     await app.ask('record');
     await app.until(state => state.phase === 'recording' && state.relays === 1, 8, 'no recording');
     await other.reload();
@@ -663,294 +786,129 @@ const appSuite = {
     await app.close();
 
     app = await App.launch(process.env.LIVE_APP, options);
-    check('after a restart: same link, same visitors', await app.ask('permanent') === permanent && app.state.remembered.join() === 'Zoe', app.state.remembered.join());
+    check('after a restart: same link, same accounts', await app.ask('permanent') === permanent && app.state.allowed.join() === 'Zoe', app.state.allowed.join());
     await app.ask('reset');
     check('reset: another link', await app.ask('permanent') !== permanent);
     await app.ask('forget');
   },
 };
 
-// The real page, docs/live. The tests see it as a visitor does, plus its connections.
-const spy = `window.peers = [];
-  window.RTCPeerConnection = class extends RTCPeerConnection { constructor(...a) { super(...a); peers.push(this); } };`;
-
-async function visit(relay, link, { visitor, script = '', to = browser } = {}) {
-  const page = await to.open(`http://127.0.0.1:${relay.port}/live/index.html${link ? `#${link.split('#')[1]}` : ''}`,
-    { visitor: visitor ?? await to.visitor(), script: spy + script });
-  open.add(page);
-  const close = page.close;
-  page.close = async () => { open.delete(page); await close(); inspect(page); };
-  page.is = (state, seconds = 10) => until(() => page.evaluate(`document.body?.dataset.state === '${state}'`), seconds)
-    .then(async found => { if (!found) throw new Error(`not '${state}' but '${await page.evaluate('document.body.dataset.state')}'; ${page.problems}`); return true; });
-  page.sees = selector => page.evaluate(`(() => { const e = document.querySelector('${selector}'); return !!e && e.getClientRects().length > 0; })()`);
-  page.text = selector => page.evaluate(`document.querySelector('${selector}').innerText`);
-  page.measure = () => page.evaluate(`import('/e2e/probe.js').then(({ observe }) => {
-    window.viewer = { started: performance.now(), frames: [], beeps: [], firstPicture: null, get pc() { return peers.at(-1); } };
-    observe(viewer, document.getElementById('video')); viewer.watch(); return true; })`);
-  page.moves = async (seconds = 1.5) => { if (!await page.evaluate('!!window.viewer')) await page.measure(); await sleep(0.5); return await advances(page, seconds) > 10 * seconds; };
-  page.enter = async (name = 'Zoe') => {
-    await page.is('ready');
-    await page.click('#name');
-    await page.call('Input.insertText', { text: name });
-    await page.click('#form button');
-  };
-  return page;
-}
-
-// Everything any page did, checked at the end.
-const inspected = { problems: [], strangers: [], pages: 0 };
-function inspect(page) {
-  inspected.pages++;
-  inspected.problems.push(...page.problems);
-  inspected.strangers.push(...page.requests.filter(url => !/^(https?|wss?):\/\/127\.0\.0\.1:/.test(url) && !/^(data|blob|about):/.test(url)));
-}
-
-async function shoot(page, name) {
-  const folder = process.env.LIVE_SHOTS;
-  if (!folder) return;
-  await mkdir(folder, { recursive: true });
-  for (const [device, size] of [['phone', { width: 390, height: 844, scale: 2, phone: true }], ['desktop', { width: 1440, height: 900 }]])
-    for (const dark of [false, true]) {
-      await page.evaluate("document.getElementById('player')?.dispatchEvent(new Event('pointermove'))");
-      await writeFile(join(folder, `${name}-${device}-${dark ? 'dark' : 'light'}.png`), await page.screenshot({ ...size, dark }));
-      // Also on the narrowest phone.
-      if (size.phone) await page.screenshot({ ...size, width: 320, height: 568 });
-      const wide = await page.evaluate(`document.documentElement.scrollWidth > innerWidth
-        || (bar => !!bar && bar.scrollWidth > bar.clientWidth)(document.getElementById('bar'))`);
-      if (wide) check(`${name} fits the ${device}`, false);
-    }
-}
-
-const page = {
-  async 'links that do not work'() {
-    const { relay, link } = await scene();
-    for (const [name, address] of [['invalid', null], ['invalid', link.slice(0, -5)], ['outdated', link.replace(/#./, '#I')]]) {
-      const view = await visit(relay, address);
-      check(`${name}: ${address ? 'cut or changed link' : 'no link at all'}`, await view.is(name));
-      await shoot(view, name);
-      await view.close();
-    }
-    const old = await visit(relay, link, { script: 'delete window.RTCPeerConnection;' });
-    check('browser not supported', await old.is('unsupported'));
-    await shoot(old, 'unsupported');
-    const outer = await visit(relay, link, { script: "if (top === window) addEventListener('load', () => { if (!location.search) location.href = '/e2e/frame.html' + location.hash; });" });
-    const framed = await until(() => outer.evaluate("document.querySelector('iframe')?.contentDocument?.body?.dataset.state"), 5);
-    check('refuses to run in a frame', framed === 'framed' && !outer.requests.some(url => url.startsWith('ws')), framed);
-    await shoot(outer, 'framed');
-  },
-
-  async 'permanent link: from not live yet to the end'() {
-    const relay = await new Relay().start();
-    open.add({ close: () => relay.stop() });
-    const options = ['--relays', relay.url, '--keys', join(scratch, 'keys')];
-    let host = await Host.start(options);
-    const link = host.permanent;
-    await host.close();
-
-    const visitor = await browser.visitor();
-    const view = await visit(relay, link, { visitor });
-    await view.is('ready');
-    await shoot(view, 'ready');
+// The real page with LiveHarness as the Mac, for what depends on both.
+const joint = {
+  async 'let in, renamed, reloaded, removed'() {
+    const { relay, host } = await scene();
+    host.admits = false;
+    const view = await visit(relay, host.permanent);
     await view.enter();
-    await view.is('connecting');
-    await shoot(view, 'connecting');
-    check('nobody records: not live yet', await view.is('offline', 12));
-    await shoot(view, 'offline');
-
-    host = await Host.start(options);
-    check('starts recording: asks to be let in by itself', await view.is('waiting', 6));
+    await view.is('waiting');
     const code = (await view.text('#code-tiles')).replace(/\s/g, '');
     check('the same code on both ends', host.status.waiting[0] === code, code);
-    await shoot(view, 'waiting');
     host.send(`allow ${code}`);
     await view.is('live');
-    check('let in: plays with sound, under the chosen name',
-      await view.moves() && !await view.evaluate("document.getElementById('video').muted") && host.status.names[0] === 'Zoe');
-    await shoot(view, 'playing');
-    await view.click('#info');
-    await sleep(2.2);
-    const details = await view.text('dl');
-    check('details are filled in', /1280 × 720, \d+ fps/.test(details) && /bit\/s/.test(details) && /ms/.test(details) && /direct/.test(details) && !details.includes('–'),
-      details.replace(/\n+/g, ' '));
-    await shoot(view, 'details');
+    check('plays under the chosen name', await view.moves() && host.status.names[0] === 'Zoe');
     await view.evaluate("(e => { e.value = 'Zoe B.'; e.dispatchEvent(new Event('change')); })(document.getElementById('rename'))");
-    check('renamed while watching', await until(() => host.status.names[0] === 'Zoe B.', 3));
-    await view.click('#info');
-
-    host.send('pause');
-    check('paused', await until(() => view.sees('#veil'), 3) && await view.text('#veil-title') === 'Paused');
-    await shoot(view, 'paused');
-    host.send('resume');
-    check('resumed', await until(async () => !await view.sees('#veil'), 3) && await view.moves());
-
+    check('renamed while watching', !!await until(() => host.status.names[0] === 'Zoe B.', 3));
     await view.reload();
-    await view.is('live', 15);
-    check('reload: back without asking, the same visitor, one viewer', await view.text('#code-tiles') !== null
-      && host.status.viewers.length === 1 && host.status.viewers[0] === code && !host.status.waiting.length, host.status.viewers.join());
-    await view.evaluate("(e => { e.value = 'Zoe C.'; e.dispatchEvent(new Event('change')); })(document.getElementById('rename'))");
-    await until(() => host.status.names[0] === 'Zoe C.', 3, 'not renamed');
-    const second = await visit(relay, link, { visitor });
-    await second.is('live', 15);
-    check('opened again: plays there, not here', await view.is('replaced', 5) && host.status.viewers.length === 1);
-    await shoot(view, 'replaced');
-    await view.click('#action');
-    check('under the new name', await view.is('live', 15) && host.status.names[0] === 'Zoe C.', host.status.names.join());
-    check('Watch here takes it back', await view.is('live', 15) && await second.is('replaced', 5));
-    await second.close();
-
-    process.kill(host.process.pid, 'SIGSTOP');
-    let away;
-    try {
-      away = await view.is('reconnecting', 20);
-      await shoot(view, 'reconnecting');
-    } finally { process.kill(host.process.pid, 'SIGCONT'); }
-    check('connection lost: reconnects by itself', away && await view.is('live', 25) && await view.moves());
-
-    const asks = relay.events.length;
-    host.send('stop-sharing');
-    check('stop sharing: ended', await view.is('ended', 3));
-    await shoot(view, 'ended');
-    check('and by itself back to not live yet', await view.is('offline', 10));
-    await sleep(9);
-    check('where it stays, without flooding the relay', await view.is('offline') && relay.events.length - asks <= 3, `${relay.events.length - asks} messages`);
-    await host.close();
-
-    host = await Host.start(options);
-    check('the next recording: comes back by itself', await until(() => host.status.waiting.length || host.status.viewers.length, 10));
-    await view.close();
-  },
-
-  async 'waiting when sharing stops'() {
-    const { relay, host } = await scene();
-    const view = await visit(relay, host.permanent);
-    await view.enter('');
-    await view.is('waiting');
-    host.send('stop-sharing');
-    const start = performance.now();
-    check('back to not live yet by itself', await view.is('offline', 45), `${Math.round((performance.now() - start) / 1000)} s`);
-  },
-
-  async 'full, removed, denied, one recording'() {
-    const { relay, host, link } = await scene(['--viewers', 1]);
-    const view = await visit(relay, link);
-    await view.enter();
-    await view.is('live');
-    const late = await visit(relay, link);
-    await late.enter('Kim');
-    check('full', await late.is('full'));
-    await shoot(late, 'full');
-    const code = host.status.viewers[0];
+    check('reload: back without asking', await view.is('live', 15) && host.status.viewers.length === 1 && !host.status.waiting.length);
     host.send(`kick ${code}`);
     check('removed', await view.is('removed', 3));
-    await shoot(view, 'removed');
-    await view.reload();
-    check('removed: stays out', await view.is('denied'));
-    check('a place is free: asks by itself, as is the rule once somebody was removed', await late.is('waiting', 45));
-    host.send(`allow ${host.status.waiting[0]}`);
-    check('and is let in', await late.is('live'));
-    const other = await visit(relay, host.permanent);
-    await other.enter('Sam');
-    await until(() => host.status.waiting.length === 1, 10, 'nobody waits');
-    const theirs = host.status.waiting[0];
-    host.send(`deny ${theirs}`);
-    check('denied', await other.is('denied', 5));
-    await shoot(other, 'denied');
-    host.send('end');
-    check('recording over', await late.is('ended', 3));
-    await shoot(late, 'ended-recording');
-    await sleep(8);
-    check('its link stays over', await late.is('ended'));
-    const same = await browser.visitor();
-    const [one, two] = [await visit(relay, link, { visitor: same }), await visit(relay, host.permanent, { visitor: same })];
-    await one.is('ready'); await two.is('ready');
-    const codes = await Promise.all([one, two].map(view => view.evaluate("document.getElementById('d-code').textContent")));
-    check('one visitor is somebody else on another link', codes[0] !== codes[1], codes.join());
   },
 
-  async 'a lost answer'() {
-    const { relay, host, link } = await scene();
-    const view = await visit(relay, link);
-    await view.is('ready');
-    // Of the page's messages the second is its answer.
-    let topic = null, count = 0;
-    relay.drop = event => {
-      topic ??= event.tags[0][1];
-      return event.tags[0][1] === topic && ++count === 2;
+  // Frames also pass through the worker that keeps them for rewinding, from the first one on.
+  async 'pictures flow from the start, and after every new connection'() {
+    const { relay, link } = await scene();
+    const view = await visit(relay, link, { script: `window.shown = [];
+      addEventListener('DOMContentLoaded', () => { const video = document.getElementById('video');
+        const next = now => { shown.push(now); video.requestVideoFrameCallback(next); }; video?.requestVideoFrameCallback(next); });` });
+    const gap = async () => {
+      await sleep(4);
+      return view.evaluate('Math.round(Math.max(...shown.slice(1).map((time, n) => time - shown[n]), performance.now() - shown.at(-1)))');
     };
     await view.enter();
-    const start = performance.now();
-    check('is sent again in time', await view.is('live', 19), `${((performance.now() - start) / 1000).toFixed(1)} s, ${count} messages`);
-    check('one viewer', host.status.viewers.length === 1);
-  },
-
-  async 'no relay, no direct connection'() {
-    const { relay, host, link } = await scene();
-    const { port } = relay;
-    const cut = `const strip = sdp => sdp.replace(/a=candidate.*\\r\\n/g, '');
-      const { get } = Object.getOwnPropertyDescriptor(RTCPeerConnection.prototype.__proto__, 'localDescription');
-      Object.defineProperty(RTCPeerConnection.prototype, 'localDescription', { get() { const d = get.call(this); return d && { type: d.type, sdp: strip(d.sdp) }; } });
-      const set = RTCPeerConnection.prototype.setRemoteDescription;
-      RTCPeerConnection.prototype.setRemoteDescription = function (d) { return set.call(this, { type: d.type, sdp: strip(d.sdp) }); };`;
-    const view = await visit(relay, link, { script: cut });
-    await view.enter();
-    const start = performance.now();
-    check('no direct connection, said within 25 s', await view.is('blocked', 25), `${Math.round((performance.now() - start) / 1000)} s`);
-    await shoot(view, 'blocked');
-    await view.click('#action');
-    check('Try again tries again', await view.is('connecting', 2));
-    await view.close();
-
-    const alone = await visit(relay, link);
-    await alone.is('ready');
-    await relay.stop();
-    await alone.enter();
-    check('no relay: unreachable', await alone.is('unreachable', 12));
-    await shoot(alone, 'unreachable');
-    await relay.start(port);
-    check('relay back: gets in by itself', await alone.is('live', 30));
-    alone.problems = alone.problems.filter(text => !/WebSocket connection to 'ws:\/\/127/.test(text));
-  },
-
-  async 'a device whose clock is off'() {
-    for (const minutes of [10, -10]) {
-      const { relay, link } = await scene([], { maxAge: 60 });
-      const view = await visit(relay, link, { script: `const { now } = Date; Date.now = () => now() + ${minutes} * 60000;` });
-      await view.enter();
-      const start = performance.now();
-      check(`${minutes} minutes`, await view.is('live', 15) && relay.refused > 0,
-        `${((performance.now() - start) / 1000).toFixed(1)} s, ${relay.refused} refused`);
-      await cleanUp();
-    }
-  },
-
-  async 'without a click, without a store, too slow'() {
-    const { relay, host, link } = await scene();
-    const strict = await Browser.launch(chrome, scratch, ['--autoplay-policy=document-user-activation-required']);
-    open.add(strict);
-    const close = strict.close;
-    strict.close = async () => { open.delete(strict); await close(); };
-    const view = await visit(relay, link, { to: strict });
-    await view.enter();
     await view.is('live');
-    check('the Watch click permits sound', !await view.evaluate("document.getElementById('video').muted") && !await view.sees('#unmute'));
-    // A page opened anew has no click yet. A reload would inherit it.
-    const address = await view.evaluate('location.href');
-    await view.call('Page.navigate', { url: 'about:blank' });
-    await view.call('Page.navigate', { url: address });
-    await view.is('live', 15);
-    check('coming back: plays silently and offers sound', await until(() => view.sees('#unmute'), 3) && await view.evaluate("(v => v.muted && !v.paused)(document.getElementById('video'))"));
-    await shoot(view, 'sound-off');
-    await view.call('Emulation.clearDeviceMetricsOverride');
-    await view.click('#unmute');
-    check('Turn sound on', !await view.evaluate("document.getElementById('video').muted") && !await view.sees('#unmute'));
-    await view.close();
-    await strict.close();
+    const gaps = [await gap()];
+    for (let n = 0; n < 3; n++) {
+      await view.reload();
+      await sleep(0.4);
+      await view.is('live', 15);
+      gaps.push(await gap());
+    }
+    for (let n = 0; n < 3; n++) {
+      const count = await view.evaluate(`shown = [], Object.defineProperty(peers.at(-1), 'connectionState', { value: 'failed' }), peers.at(-1).onconnectionstatechange(), peers.length`);
+      await until(() => view.evaluate(`peers.length > ${count} && shown.length > 1 && document.body.dataset.state === 'live'`), 15, 'not back');
+      gaps.push(await gap());
+    }
+    check('never longer than 0.7 s without a new one', Math.max(...gaps) < 700, `${gaps.join(', ')} ms`);
+  },
 
-    const forgetful = await visit(relay, link, { script: "Object.defineProperty(window, 'indexedDB', { value: { open() { throw new DOMException('no', 'SecurityError'); } } });" });
-    await forgetful.enter();
-    check('without IndexedDB: plays', await forgetful.is('live') && await forgetful.moves());
-    await forgetful.close();
+  // What the app encodes, not Chrome: other headers, numbers and keyframes.
+  async 'rewinding what the app sends'() {
+    const { relay, host, link } = await scene(['--beeps']);
+    host.admits = false;
+    const view = await visit(relay, link);
+    await view.is('door');
+    check('its stills open the page', !!await until(() => view.has('opened'), 6));
+    await view.enter();
+    await view.is('waiting');
+    await view.reload();
+    await sleep(0.4);
+    check('reloaded while waiting: still waits, on the stills', await view.is('waiting', 10) && !!await until(() => view.has('opened'), 6));
+    host.send(`allow ${host.status.waiting[0]}`);
+    await view.is('live');
+    await sleep(24);
+    const captured = async () => { const { frames, beeps } = await host.ask('times'); return { at: new Map(frames), beeps }; };
+    const live = await view.number('video', true);
+    await view.click('#back');
+    check('back', !!await until(() => view.has('behind'), 6));
+    const first = await view.number('replay', true), { at } = await captured();
+    const back = at.get(live) - at.get(first);
+    check('10 s, to the right picture', Math.abs(back - 9.4) < 1, `${back?.toFixed(2)} s`);
+    const seen = await view.follow('replay', 12, true), sent = await captured();
+    const steps = seen.numbers.slice(1).map((number, n) => sent.at.get(number) - sent.at.get(seen.numbers[n]));
+    check('plays on across keyframes, without a hole', steps.every(step => step > 0 && step < 0.35) && steps.length > 200,
+      `${seen.numbers.length} pictures, longest step ${Math.round(1000 * Math.max(...steps))} ms`);
+    const apart = seen.heard.map(([number, since]) => sent.at.get(number) + since / 1000)
+      .map(time => Math.min(...sent.beeps.map(beep => Math.abs(time - beep)))).map(value => Math.round(1000 * value));
+    check('sound and picture in step', apart.length > 8 && Math.max(...apart) < 150, `${apart} ms`);
+    await view.click('#pause');
+    await sleep(0.3);
+    const held = await view.number('replay', true);
+    await sleep(3);
+    check('pause holds it', await view.number('replay', true) === held);
+    await view.click('#pause');
+    await sleep(1);
+    const on = (await captured()).at, next = on.get(await view.number('replay', true)) - on.get(held);
+    check('and play goes on from there', next > 0.3 && next < 1.6, `${next.toFixed(2)} s on`);
+    await view.click('#live');
+    await sleep(0.6);
+    check('live again', !await view.has('behind') && await view.moves());
+  },
 
+  // Until the app has a verifier of its own, that of the harness.
+  async 'a login'() {
+    const { relay, host, link } = await scene();
+    host.admits = false;
+    relay.patch = { 'discord.js': ["clientId = ''", "clientId = '123'"] };
+    const view = await visit(relay, link);
+    const { answers } = await playDiscord(view, state => `code=wrong&state=${state}`);
+    await view.is('door');
+    await until(() => view.sees('#discord'), 5, 'no button');
+    await sleep(0.6);
+    await view.click('#discord');
+    await sleep(1);
+    check('refused by the Mac: says so', !!await until(() => view.sees('#card.wrong #name'), 12) && !host.status.waiting.length);
+    answers(state => `code=test-1-Ada-x&state=${state}`);
+    await sleep(3);
+    await view.click('#discord');
+    await sleep(1);
+    check('confirmed: waits under that name', await view.is('waiting', 12) && /Ada/.test(await view.text('#card-text')) && host.status.waiting_names[0] === 'Ada');
+    host.send(`allow ${host.status.waiting[0]}`);
+    check('plays', await view.is('live') && await view.moves() && await view.sees('#verified'));
+    view.requests = view.requests.filter(request => !request.startsWith('https://discord.com/oauth2/authorize'));
+  },
+
+  async 'left behind the others'() {
+    const { relay, link } = await scene();
     // Being left behind takes somebody faster: a single viewer sets the pace.
     const fast = await visit(relay, link);
     await fast.enter();
@@ -1015,111 +973,7 @@ const page = {
     }
   },
 
-  async 'Realtime and Quality'() {
-    const { relay, host, link } = await scene(['--beeps']);
-    const view = await visit(relay, link);
-    await view.enter();
-    await view.is('live');
-    await view.measure();
-    await view.evaluate('viewer.listen()');
-    await sleep(3);
-    check('Realtime asks for no buffer', await view.evaluate('peers.at(-1).getReceivers().every(r => r.jitterBufferTarget === 0)'));
-    // Twice a second: what the browser reckons lies between the two, and the sound's buffer.
-    const follow = (seconds, enough = 'false') => view.evaluate(`(async () => {
-      const seen = []; let last;
-      for (const end = performance.now() + ${seconds * 1000}; performance.now() < end; await new Promise(r => setTimeout(r, 500))) {
-        const now = {};
-        for (const s of (await viewer.pc.getStats()).values()) if (s.type === 'inbound-rtp') now[s.kind] = s;
-        const { audio: a, video: v } = now;
-        if (last) seen.push([a.estimatedPlayoutTimestamp - v.estimatedPlayoutTimestamp,
-          1000 * (a.jitterBufferDelay - last.jitterBufferDelay) / (a.jitterBufferEmittedCount - last.jitterBufferEmittedCount),
-          v.freezeCount]);
-        last = a;
-        const buffer = seen.at(-1)?.[1];
-        if (${enough}) break;
-      }
-      return seen; })()`);
-    // The same measured from the beeps heard and the pictures shown.
-    const offsets = async () => {
-      const sent = await host.ask('times'), captured = new Map(sent.frames);
-      const shown = await view.evaluate('({ frames: viewer.frames.splice(0), beeps: viewer.beeps.splice(0) })');
-      const pictures = shown.frames.filter(([n]) => captured.has(n)).map(([n, at]) => ({ at, delay: at - captured.get(n) * 1000 }));
-      return shown.beeps.flatMap(at => {
-        const near = pictures.filter(picture => Math.abs(picture.at - at) < 500).map(picture => picture.delay);
-        if (!near.length) return [];
-        return [sent.beeps.map(beep => at - beep * 1000 - median(near)).reduce((best, value) => Math.abs(value) < Math.abs(best) ? value : best, Infinity)];
-      });
-    };
-    const report = async (name, seen) => {
-      const heard = await offsets();
-      const [worst, measured] = [seen.map(row => row[0]), heard].map(values => Math.max(...values.map(Math.abs)));
-      check(`${name}: |sound − picture| < 300 ms throughout`, worst < 300 && measured < 300 && heard.length > 5,
-        `worst ${Math.round(worst)} ms by the browser's reckoning, ${Math.round(measured)} ms measured on ${heard.length} beeps`);
-    };
-    await offsets();
-    await view.click('#quality');
-    const up = await follow(100, 'buffer > 2850');
-    const reached = up.findIndex(row => row[1] > 2700);
-    check('Quality buffers 3 s', reached >= 0, `after ${reached < 0 ? '–' : (reached + 2) / 2} s, at the end ${Math.round(up.at(-1)[1])} ms, ${up.at(-1)[2]} freezes`);
-    await report('to Quality', up);
-    await view.click('#info');
-    await sleep(2);
-    check('the details say so', / s/.test(await view.text('#d-delay')), await view.text('#d-delay'));
-    await shoot(view, 'quality');
-    await offsets();
-    await view.click('#realtime');
-    const down = await follow(60, 'buffer < 100');
-    const back = down.findIndex(row => row[1] < 200);
-    check('and back to Realtime', back >= 0, `after ${back < 0 ? '–' : (back + 2) / 2} s, at the end ${Math.round(down.at(-1)[1])} ms`);
-    await report('to Realtime', down);
-  },
-
-  async 'the Mac suggests Quality, the viewer decides'() {
-    const { relay, host, link } = await scene(['--quality']);
-    const mode = view => view.evaluate("document.querySelector('#mode [aria-pressed=true]').id");
-    const buffers = view => view.evaluate('peers.at(-1).getReceivers().find(r => r.track.kind === "audio").jitterBufferTarget');
-    const view = await visit(relay, link);
-    await view.enter();
-    await view.is('live');
-    check('starts in Quality', await until(async () => await mode(view) === 'quality' && await buffers(view) === 3000, 3));
-    await view.click('#realtime');
-    check('the viewer chooses Realtime', await until(async () => await mode(view) === 'realtime' && await buffers(view) !== 3000, 3));
-    await view.reload();
-    await view.is('live', 15);
-    await sleep(1.5);
-    check('and that lasts', await mode(view) === 'realtime' && await buffers(view) === 0, await mode(view));
-
-    // As with an app from before this notice, and a page from before it: the test viewer
-    // ignores what it does not know.
-    const old = await visit(relay, link, { script: `const { set } = Object.getOwnPropertyDescriptor(RTCDataChannel.prototype, 'onmessage');
-      Object.defineProperty(RTCDataChannel.prototype, 'onmessage', { set(f) { set.call(this, e => { if (!e.data.includes('"quality"')) f(e); }); } });` });
-    await old.enter('Kim');
-    await old.is('live');
-    await sleep(1);
-    check('an app that does not say: Realtime, plays', await mode(old) === 'realtime' && await old.moves());
-    const other = await watch(relay, link);
-    await ready(other);
-    check('a page that does not listen: plays', await notice(other, 'quality') === 1 && await advances(other) > 20);
-  },
-
-  async 'Quality without sound'() {
-    const { relay, link } = await scene(['--silent']);
-    const view = await visit(relay, link);
-    await view.enter();
-    await view.is('live');
-    check('plays', await view.moves());
-    await view.click('#quality');
-    await view.click('#info');
-    check('buffers 3 s, too', await until(async () => /^(2\.[89]|3\.\d) s/.test(await view.text('#d-delay')), 20), await view.text('#d-delay'));
-    check('and still moves', await view.moves());
-    await view.click('#realtime');
-    check('and back', await until(async () => / ms/.test(await view.text('#d-delay')), 30), await view.text('#d-delay'));
-  },
-
-  async 'nothing went wrong on any page'() {
-    check('no errors, warnings or policy violations', !inspected.problems.length, [...new Set(inspected.problems)].join(' | ') || `${inspected.pages} pages`);
-    check('no request left this Mac', !inspected.strangers.length, [...new Set(inspected.strangers)].join());
-  },
+  async 'nothing went wrong on any page'() { nothingWrong(); },
 };
 
 async function abort() {
@@ -1134,10 +988,12 @@ async function cleanUp() {
   for (const thing of [...open].reverse()) { open.delete(thing); await thing.close(); }
 }
 
-const suites = { core, app: appSuite, page, 'public-smoke': publicSmoke };
+const { visit, shoot, playDiscord, nothingWrong, page, webkit } = pageSuites({ browser: () => browser, scratch: () => scratch, chrome, open, check, until, sleep, cleanUp });
+const suites = { core, app: appSuite, page, webkit, joint, 'public-smoke': publicSmoke };
 const suite = suites[argument('suite') ?? 'core'];
-if (!suite || !existsSync(harness) || !chrome) {
-  console.error('needs --suite core, page, app or public-smoke, a built LiveHarness and Chrome');
+const isMocked = suite === page || suite === webkit;
+if (!suite || !(isMocked || existsSync(harness)) || !chrome) {
+  console.error('needs --suite core, page, webkit, joint, app or public-smoke, Chrome and, but for page and webkit, a built LiveHarness');
   process.exit(64);
 }
 scratch = await mkdtemp(join(process.env.LIVE_SCRATCH ?? tmpdir(), 'live-e2e-'));
@@ -1145,8 +1001,12 @@ browser = await Browser.launch(chrome, scratch);
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, abort);
 process.on('uncaughtException', async error => { console.error(error); await abort(); });
 try {
-  for (const [name, test] of Object.entries(suite)) {
+  const [part, parts] = (argument('part') ?? '1/1').split('/').map(Number);
+  const tests = Object.entries(suite);
+  for (const [index, [name, test]] of tests.entries()) {
     if (argument('only') && !name.includes(argument('only'))) continue;
+    // The last one looks back at what the others did, in every part.
+    if (index % parts !== part - 1 && index !== tests.length - 1) continue;
     console.log(`\n# ${name}`);
     try { await test(); } catch (error) { check(name, false, error.message); }
     await cleanUp();

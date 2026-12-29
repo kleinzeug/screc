@@ -163,7 +163,7 @@ final class AgentTools: Sendable {
                     return pending
                 }
             }
-            let timeout = Task {
+            let timeout = Task { @Sendable in  // older compilers do not see that it is
                 try await Task.sleep(for: limit)
                 if claim() { answered.resume(returning: nil) }
             }

@@ -9,6 +9,19 @@ final class LiveItem {
     private let live: LiveController
     private let popover = StatusPopover<ViewersPopoverContent>()
     private var list: LiveVisitorList?
+    private lazy var card = LiveRequestCard(
+        waiting: { [weak self] in self?.status?.waiting ?? [] },
+        // The open popover shows them, too.
+        isHidden: { [weak self, live] in
+            self?.popover.isShown != false || live.ownWindowsExcluded != true
+        },
+        decide: { [live] in
+            switch $1 {
+            case .allow: live.allow($0)
+            case .allowAlways: live.allow($0, always: true)
+            case .deny: live.deny($0)
+            }
+        })
 
     /// For a moment after a click.
     private var isCopied = false
@@ -49,12 +62,14 @@ final class LiveItem {
             isUnreachable = false
         }
         onChange?()
+        card.refresh()
     }
 
     func addZones(to zones: inout StatusZones) {
         guard let status else { return }
         zones.viewers = status.viewers.count
         zones.waiting = status.waiting.count
+        zones.atDoor = status.knocking
         zones.link = isCopied ? .copied : isUnreachable ? .unreachable : .ready
     }
 
@@ -92,6 +107,7 @@ final class LiveItem {
         guard let status else { return }
         list = LiveVisitorList(status)
         content.map { popover.show($0, at: rect, of: view) }
+        card.refresh()
     }
 
     func closePopover() { popover.close() }
@@ -109,7 +125,7 @@ final class LiveItem {
     private var content: ViewersPopoverContent? {
         guard let status, let list else { return nil }
         return ViewersPopoverContent(
-            rows: list.rows, isPermanentLinkOpen: status.openLinks.contains(.permanent),
+            rows: list.rows, atDoor: status.knocking, isPermanentLinkOpen: status.openLinks.contains(.permanent),
             isSharing: !status.openLinks.isEmpty, perform: { [weak self] in self?.perform($0) })
     }
 
@@ -117,10 +133,14 @@ final class LiveItem {
         switch action {
         case .allow(let visitor):
             if list?.allow(visitor, at: Self.now) == true { live.allow(visitor) }
+        case .allowAlways(let visitor):
+            if list?.allow(visitor, at: Self.now) == true { live.allow(visitor, always: true) }
         case .deny(let visitor):
             if list?.deny(visitor, at: Self.now) == true { live.deny(visitor) }
         case .kick(let visitor):
-            if list?.kick(visitor, at: Self.now) != nil { live.kick(visitor) }
+            if list?.kick(visitor, at: Self.now) != nil {
+                live.kick(visitor, account: list?.rows.first { $0.visitor == visitor }?.account)
+            }
         case .copyRecordingLink: copyRecordingLink()
         case .copyPermanentLink: copyPermanentLink()
         case .stopSharing:
@@ -131,6 +151,7 @@ final class LiveItem {
     }
 
     #if DEBUG
+    var debugCard: LiveRequestCard { card }
     /// Instead of the real one, for pictures and clicks without visitors.
     var debugStatus: LiveStatus? { didSet { statusChanged() } }
     var debugRows: [LiveVisitorList.Row] { popover.isShown ? list?.rows ?? [] : [] }

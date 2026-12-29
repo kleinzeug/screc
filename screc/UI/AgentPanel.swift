@@ -8,7 +8,7 @@ import SwiftUI
 final class AgentPanel: NSPanel {
     private var allowsKey = false
 
-    init() {
+    init(title: String) {
         super.init(contentRect: NSRect(x: 0, y: 0, width: AgentCardStack.width, height: 10),
                    styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         isFloatingPanel = true
@@ -21,7 +21,7 @@ final class AgentPanel: NSPanel {
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         isReleasedWhenClosed = false
         animationBehavior = .none
-        title = "screc: AI agents"
+        self.title = title
     }
 
     override var canBecomeKey: Bool { allowsKey }
@@ -260,7 +260,7 @@ final class AgentCardCenter: ObservableObject {
 
     private func showPanel() {
         if panel == nil {
-            let panel = AgentPanel()
+            let panel = AgentPanel(title: "screc: AI agents")
             panel.onCancel = { [weak self] in self?.stopTyping() }
             panel.contentView = FirstClickHostingView(rootView: AgentCardStack(center: self))
             self.panel = panel
