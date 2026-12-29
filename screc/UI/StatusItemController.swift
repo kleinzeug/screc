@@ -690,7 +690,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
                 menu.addItem(NSMenuItem.sectionHeader(title: "Recent Recordings"))
                 for recording in store.recordings {
                     addRecordingRows(url: recording.url, bytes: recording.bytes,
-                                     recovered: recording.recovered == true, to: menu)
+                                     isRecovered: recording.recovered == true, to: menu)
                 }
             }
             // Files that scrolled out of the recents list (or predate this
@@ -760,12 +760,24 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     /// for ⌥ (Delete), ⌘ (Reveal in Finder) and ⇧ (Convert to GIF / Edit
     /// Frames). The rows share an empty key equivalent, so AppKit pairs the
     /// alternates by modifier mask.
-    private func addRecordingRows(url: URL, bytes: Int64, recovered: Bool = false,
+    /// All of them have two lines, so that nothing jumps under the pointer.
+    private func addRecordingRows(url: URL, bytes: Int64, isRecovered: Bool = false,
                                   to menu: NSMenu) {
         let name = url.lastPathComponent
-        let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
-        let entry = item("\(name)  ·  \(size)" + (recovered ? "  ·  recovered" : ""),
-                         action: #selector(openRecording(_:)))
+        let isGIF = url.pathExtension.lowercased() == "gif"
+        func title(_ details: RecordingDetails) -> NSAttributedString {
+            MenuRow.title(details.summary(isGIF: isGIF, bytes: bytes, isRecovered: isRecovered),
+                          detail: name)
+        }
+        func row(_ what: String, _ action: Selector) -> NSMenuItem {
+            let row = item("", action: action)
+            row.attributedTitle = MenuRow.title(what, detail: name)
+            return row
+        }
+        let entry = item("", action: #selector(openRecording(_:)))
+        entry.attributedTitle = title(store.details(of: url, bytes: bytes))
+        // Recordings of earlier versions, and those only the folder knows.
+        store.measure(url, bytes: bytes) { [weak entry] in entry?.attributedTitle = title($0) }
         entry.representedObject = url
         entry.keyEquivalentModifierMask = []
         menu.addItem(entry)
@@ -773,7 +785,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         // ⌥ deletes. The trash glyph marks it out as the destructive row at a
         // glance; permanent storage locations move the file to the Trash
         // rather than erasing it (RecordingStore.delete).
-        let delete = item("Delete  ·  \(name)", action: #selector(deleteRecording(_:)))
+        let delete = row("Delete", #selector(deleteRecording(_:)))
         delete.representedObject = url
         delete.isAlternate = true
         delete.keyEquivalentModifierMask = [.option]
@@ -781,22 +793,22 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         menu.addItem(delete)
 
         // ⌘ reveals instead of opening.
-        let reveal = item("Reveal in Finder  ·  \(name)",
-                          action: #selector(revealRecording(_:)))
+        let reveal = row("Reveal in Finder", #selector(revealRecording(_:)))
         reveal.representedObject = url
         reveal.isAlternate = true
         reveal.keyEquivalentModifierMask = [.command]
         menu.addItem(reveal)
 
         // ⇧ carries the GIF actions, which moved off ⌥ to make room for Delete.
-        let isGIF = url.pathExtension.lowercased() == "gif"
-        let convert = isGIF
-            ? item("Edit Frames  ·  \(name)", action: #selector(editRecording(_:)))
-            : item("Convert to GIF  ·  \(name)", action: #selector(convertRecording(_:)))
+        let convert = isGIF ? row("Edit Frames", #selector(editRecording(_:)))
+            : row("Convert to GIF", #selector(convertRecording(_:)))
         convert.representedObject = url
         convert.isAlternate = true
         convert.keyEquivalentModifierMask = [.shift]
-        if !isGIF { convert.isEnabled = state.phase == .idle }
+        if !isGIF, state.phase != .idle {
+            convert.isEnabled = false
+            convert.attributedTitle = MenuRow.title("Convert to GIF", detail: name, isEnabled: false)
+        }
         menu.addItem(convert)
     }
 
@@ -938,32 +950,15 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         let current = PresetLibrary.currentConfig
         for config in SettingsHistory.menuEntries(SettingsHistory.entries(), current: current) {
             let row = item("", action: #selector(applyRecentSettings(_:)))
-            row.attributedTitle = Self.recentSettingsTitle(
-                name: SettingsHistory.name(for: config),
-                summary: SettingsHistory.summary(for: config))
+            // Enough to tell two GIF presets apart at a glance.
+            row.attributedTitle = MenuRow.title(SettingsHistory.name(for: config),
+                                                detail: SettingsHistory.summary(for: config))
             // The checkmark is what makes the list scannable: it says which
             // one you are on without reading any of the numbers.
             row.state = config == current ? .on : .off
             row.representedObject = config
             menu.addItem(row)
         }
-    }
-
-    /// Name on top, dimmed resolution/quality summary underneath — enough to
-    /// tell two GIF presets apart at a glance.
-    private static func recentSettingsTitle(name: String, summary: String) -> NSAttributedString {
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.paragraphSpacingBefore = 1
-        let title = NSMutableAttributedString(
-            string: name,
-            attributes: [.font: NSFont.menuFont(ofSize: 0),
-                         .foregroundColor: NSColor.labelColor])
-        title.append(NSAttributedString(
-            string: "\n" + summary,
-            attributes: [.font: NSFont.menuFont(ofSize: NSFont.smallSystemFontSize),
-                         .foregroundColor: NSColor.secondaryLabelColor,
-                         .paragraphStyle: paragraph]))
-        return title
     }
 
     private func item(_ title: String, action: Selector?, key: String = "") -> NSMenuItem {

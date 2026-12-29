@@ -80,6 +80,10 @@ Output is live-encoded H.264/HEVC at your target bitrate, or GIF (auto-converted
 on stop, with an in-app frame editor for trimming frames). Recordings land in
 `/tmp/screc` by default, so they clean themselves up on reboot.
 
+A recording that keeps only its last minutes goes on where the last one of the same
+kind stopped, in the same file; delete the file, and the footage kept for that goes
+with it.
+
 See [DESIGN.md](DESIGN.md) for the architecture and the research behind it,
 and [CHANGELOG.md](CHANGELOG.md) for what each release contains.
 

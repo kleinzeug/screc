@@ -15,6 +15,9 @@ final class FootageSession: @unchecked Sendable {
         var micGain: Double
         var audioBitrateKbps: Int
         var audioChannels: Int
+        /// What was recorded, for the list of recordings.
+        var source: String?
+        var ringSeconds: Int?
     }
 
     static let folderName = ".screc-buffer"

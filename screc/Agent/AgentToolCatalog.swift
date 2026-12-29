@@ -69,7 +69,7 @@ struct AgentToolInfo: Sendable {
                "fps":{"type":"integer","minimum":5,"maximum":60},
                "video_kbps":{"type":"integer","minimum":100,"maximum":50000},
                "ring_buffer_s":{"type":"integer","minimum":0,"maximum":7200,
-                 "description":"Keep only the last seconds. 0 turns the ring buffer off, otherwise at least 10."}}}
+                 "description":"Keep only the last seconds. 0 turns the ring buffer off, otherwise at least 10. A recording of the same mode, size and settings goes on with the last one an agent started and replaces its file; the user's own are left alone."}}}
              """#)
         case .listRecordings:
             ("Finished recordings, newest first, each with a file path and a download URL. If the "

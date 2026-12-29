@@ -103,6 +103,7 @@ targets:
       - path: screc/Core/AudioLane.swift
       - path: screc/Core/FootageRecorder.swift
       - path: screc/Core/FootageSession.swift
+      - path: screc/Core/ParkedFootage.swift
       - path: screc/Core/ClipJoiner.swift
       - path: screc/Core/InputMonitor.swift
       - path: screc/Core/ScrecError.swift
@@ -186,7 +187,10 @@ targets:
       - path: screc/Core/AudioLane.swift
       - path: screc/Core/FootageRecorder.swift
       - path: screc/Core/FootageSession.swift
+      - path: screc/Core/ParkedFootage.swift
       - path: screc/Core/ClipJoiner.swift
+      - path: screc/Core/ClipFinisher.swift
+      - path: screc/Core/RecordingDetails.swift
       - path: screc/Core/AudioMixdown.swift
       - path: screc/Core/SyntheticSource.swift
       - path: screc/Core/ScrecError.swift

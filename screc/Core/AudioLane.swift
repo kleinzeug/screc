@@ -11,6 +11,17 @@ final class AudioLane {
     static let packetFrames = 1024
     private static let timescale = CMTimeScale(sampleRate)
 
+    /// What Apple's AAC encoder puts in front of the sound.
+    static let standardLeadIn = 2112
+
+    /// The next moment at which a sound packet ends.
+    static func packetEnd(notBefore time: CMTime) -> CMTime {
+        let samples = Int((time.seconds * sampleRate).rounded(.up)) + standardLeadIn
+        let packets = (samples + packetFrames - 1) / packetFrames
+        return CMTime(value: CMTimeValue(packets * packetFrames - standardLeadIn),
+                      timescale: timescale)
+    }
+
     let track: FootageTrack
     let format: CMFormatDescription
     /// Everything before this has been encoded and handed out.
@@ -20,19 +31,23 @@ final class AudioLane {
     private let encoder: AVAudioConverter
     private let compressedFormat: AVAudioFormat
     private let leadIn: Int
-    private let onPacket: (EncodedSample) -> Void
+    var onPacket: (EncodedSample) -> Void
     private var normalizer: AVAudioConverter?
     /// PCM waiting for a full packet, per channel.
     private var pending: [[Float]]
     /// Samples accepted so far, i.e. the timeline position of the next one.
     private var position = 0
     private var packetCount = 0
+    /// Packets before this belong to an earlier encoder.
+    private var firstPacket = 0
     private var realign = true
     /// Sound that arrived but could not be read; silence takes its place.
     private(set) var skipped: TimeInterval = 0
 
-    init(track: FootageTrack, channels: Int, bitrate: Int,
-         onPacket: @escaping (EncodedSample) -> Void) throws {
+    /// `start`: where on the timeline the sound of an earlier lane ended, which
+    /// this one goes on with. Has to be where one of its packets ended.
+    init(track: FootageTrack, channels: Int, bitrate: Int, startingAt start: CMTime = .zero,
+         onPacket: @escaping (EncodedSample) -> Void = { _ in }) throws {
         self.track = track
         self.onPacket = onPacket
         var description = AudioStreamBasicDescription(
@@ -53,7 +68,7 @@ final class AudioLane {
         self.pending = Array(repeating: [], count: channels)
         // Reported by the encoder; 2112 is what Apple's AAC always uses.
         let reported = Int(encoder.primeInfo.leadingFrames)
-        self.leadIn = reported > 0 ? reported : 2112
+        self.leadIn = reported > 0 ? reported : Self.standardLeadIn
 
         let cookie = encoder.magicCookie ?? Data()
         var format: CMAudioFormatDescription?
@@ -67,6 +82,22 @@ final class AudioLane {
             throw ScrecError.writerFailed("audio format (\(status))")
         }
         self.format = format
+        if start > .zero { try skip(to: start) }
+    }
+
+    /// The first packet to hand out is the one that starts at `start`. For it to
+    /// be right the encoder needs to have been running; it hears silence until
+    /// then.
+    private func skip(to start: CMTime) throws {
+        let offset = Int((start.seconds * Self.sampleRate).rounded())
+        guard (offset + leadIn) % Self.packetFrames == 0 else {
+            throw ScrecError.writerFailed("the sound cannot go on here")
+        }
+        firstPacket = (offset + leadIn) / Self.packetFrames
+        packetCount = offset / Self.packetFrames
+        position = packetCount * Self.packetFrames
+        encodedEnd = start
+        try fillSilence(offset - position)
     }
 
     /// The next buffer belongs exactly at its time, however small the
@@ -215,6 +246,7 @@ final class AudioLane {
                 data: Data(bytes: buffer.data + Int(packet.mStartOffset),
                            count: Int(packet.mDataByteSize)))
             packetCount += 1
+            guard packetCount > firstPacket else { continue }
             encodedEnd = sample.end
             onPacket(sample)
         }

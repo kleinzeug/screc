@@ -47,6 +47,9 @@ final class ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate, @u
     private let target: CaptureTarget
     private let config: RecordingConfig
     private let session: FootageSession
+    /// The kind of thing recorded; without one, a ring goes on with no other.
+    private let mode: String?
+    private let byAgent: Bool
     private let wantsAudio: Bool
     private let showsCursor: Bool
     /// Microphone rides the same SCStream (SCK captures it natively on
@@ -71,6 +74,11 @@ final class ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate, @u
     /// before `start` returns. The window modes record nothing but the window.
     private(set) var ownWindowsExcluded = true
 
+    /// What later ring recordings must have in common with this one, and the
+    /// earlier one this goes on with; set before `start` returns.
+    private(set) var ringKind: RingKind?
+    private(set) var earlier: ParkedFootage.Taken?
+
     private let sampleQueue = DispatchQueue(label: "com.holzschneider.screc.capture")
 
     private var stream: SCStream?
@@ -85,6 +93,9 @@ final class ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate, @u
     /// Total paused time, subtracted from every capture time so pauses become
     /// clean cuts instead of frozen segments.
     private var pauseOffset = CMTime.zero
+    /// Where on the timeline this recording begins: behind the one it goes on
+    /// with, or at zero.
+    private var base = CMTime.zero
     private var pausedSince: CMTime?
     /// End of the last pause. Buffers captured during it can still arrive.
     private var resumedAt = CMTime.negativeInfinity
@@ -120,10 +131,12 @@ final class ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate, @u
 
     @MainActor
     init(target: CaptureTarget, config: RecordingConfig, session: FootageSession,
-         overlay: InputOverlaySource? = nil, overlayArea: CGRect = .zero) {
+         mode: String? = nil, byAgent: Bool = false, overlay: InputOverlaySource? = nil, overlayArea: CGRect = .zero) {
         self.target = target
         self.config = config
         self.session = session
+        self.mode = mode
+        self.byAgent = byAgent
         self.overlay = overlay
         self.overlayArea = overlayArea
         self.wantsAudio = config.format != .gif
@@ -217,6 +230,8 @@ final class ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate, @u
     }
 
     private func makeRecorder(width: Int, height: Int) throws {
+        ParkedFootage.makeRoom(for: Self.diskReserve * 2 + 2 * config.ringBytes, in: session.storage,
+                               free: { [session] in Self.freeSpace(at: session.directory) })
         guard Self.freeSpace(at: session.directory) ?? .max > Self.diskReserve * 2 else {
             throw ScrecError.diskFull
         }
@@ -233,20 +248,37 @@ final class ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate, @u
             tracks.append(.init(track: .microphone, channels: 1, bitrate: 96_000))
         }
         outputSize = (width, height)
+        if config.ringSeconds > 0, let mode {
+            let kind = RingKind(config: config, mode: mode, width: width, height: height,
+                                sound: tracks.map(\.track.rawValue), byAgent: byAgent)
+            ringKind = kind
+            earlier = ParkedFootage.take(kind, in: session.storage)
+        }
         let recorder = try FootageRecorder(
             width: width, height: height, config: config, audio: tracks,
             directory: session.directory, queue: sampleQueue,
+            continuing: earlier?.footage, onEarlierSpent: { [earlier] in earlier?.spend() },
             onFailure: { [weak self] error in
                 guard let self else { return }
                 let full = (error as NSError).isDiskFull
                 self.reportAutoStop(full ? ScrecError.diskFull : error)
             })
-        sampleQueue.sync { self.recorder = recorder }
+        sampleQueue.sync {
+            self.recorder = recorder
+            base = recorder.start
+        }
+        if !recorder.isContinuing, let unusable = earlier {
+            unusable.spend()
+            unusable.finish()
+            earlier = nil
+        }
     }
 
     struct Result {
         /// What no save has covered yet; nil if that is nothing.
         var rest: Clip?
+        /// The rest goes on with the earlier recording, and takes its place.
+        var isContinuing = false
         /// The whole recording's, pauses excluded, so callers can discard
         /// too-short takes.
         var duration: TimeInterval
@@ -276,7 +308,8 @@ final class ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate, @u
             guard let recorder, recorder.lastFrameTime != nil, let end = timelineNow
             else { return nil }
             let rest = recorder.finish(at: end)
-            return Result(rest: rest, duration: end.seconds, failure: recorder.failure,
+            return Result(rest: rest, isContinuing: recorder.isContinuing,
+                          duration: CMTimeSubtract(end, base).seconds, failure: recorder.failure,
                           incompleteSound: recorder.incompleteSound)
         }
         // Saves are handed over through the main queue; let those land first.
@@ -297,6 +330,16 @@ final class ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate, @u
         heartbeat = nil
         statsTicker?.cancel()
         statsTicker = nil
+    }
+
+    /// Seconds of the earlier recording that are in the ring from the start.
+    var bufferedAtStart: TimeInterval {
+        min(earlier?.duration ?? 0, TimeInterval(config.ringSeconds))
+    }
+
+    /// The recording this one goes on with is gone, so its footage has to go too.
+    func forgetEarlier() {
+        sampleQueue.async { [self] in recorder?.forgetEarlier() }
     }
 
     // MARK: - Save and continue
@@ -431,7 +474,7 @@ final class ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate, @u
     /// Capture time → the recording's timeline. ScreenCaptureKit stamps its
     /// buffers with the host clock.
     private func timeline(_ time: CMTime) -> CMTime? {
-        origin.map { CMTimeSubtract(CMTimeSubtract(time, $0), pauseOffset) }
+        origin.map { CMTimeAdd(CMTimeSubtract(CMTimeSubtract(time, $0), pauseOffset), base) }
     }
 
     /// Now, or where the recording is paused or was stopped.
@@ -671,8 +714,8 @@ final class ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate, @u
     private func statsTick() {
         guard let recorder else { return }
         var stats = RecordingStats()
-        let now = timelineNow ?? .zero
-        stats.duration = max(now.seconds, 0)
+        let now = timelineNow ?? base
+        stats.duration = max(CMTimeSubtract(now, base).seconds, 0)
         stats.framesPerSecond = Double(framesSinceTick) // 1 s cadence
         stats.framesDropped = framesDropped
         stats.isPaused = pausedSince != nil
@@ -698,6 +741,9 @@ final class ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate, @u
         DispatchQueue.global(qos: .utility).async { [weak self, directory = session.directory] in
             guard let free = Self.freeSpace(at: directory), free < needed else { return }
             guard let self else { return }
+            // What earlier recordings left goes before this one ends.
+            if ParkedFootage.makeRoom(for: needed, in: session.storage,
+                                      free: { Self.freeSpace(at: directory) }) { return }
             sampleQueue.async { self.reportAutoStop(ScrecError.diskFull) }
         }
     }

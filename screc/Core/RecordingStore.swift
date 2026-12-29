@@ -21,6 +21,7 @@ final class RecordingStore {
         /// `fileID(for:)` when it was added, and the run that produced it.
         var fileID: String?
         var recordingID: String?
+        var details: RecordingDetails?
 
         var url: URL { URL(fileURLWithPath: path) }
         var name: String { url.lastPathComponent }
@@ -187,13 +188,36 @@ final class RecordingStore {
 
     /// Every buffer folder in the locations screc records to.
     static func footageDirectories() -> [URL] {
+        footageLocations().flatMap(FootageSession.directories)
+    }
+
+    /// Lists as "recovered" what a crash left behind.
+    func recoverFootage() async {
+        await FootageRecovery.run(Self.footageDirectories()) { movie, session in
+            let url = try place(movie.url, in: session.storage, date: session.manifest.started)
+            add(url, recovered: true,
+                details: .init(source: session.manifest.source,
+                               ringSeconds: session.manifest.ringSeconds))
+            Log.store.notice("recovered \(url.lastPathComponent, privacy: .public)")
+        }
+    }
+
+    /// Told when recordings may have been deleted.
+    var onFilesChange: (() -> Void)?
+
+    /// Footage kept for the next ring recording goes with the file it became.
+    private func dropFootageOfMissingFiles() {
+        ParkedFootage.tidy(in: Self.footageLocations())
+        onFilesChange?()
+    }
+
+    static func footageLocations() -> [URL] {
         var locations = [directory, temporaryDirectory]
         if let last = UserDefaults.standard.string(forKey: DefaultsKey.lastFootageLocation) {
             locations.append(URL(fileURLWithPath: last, isDirectory: true))
         }
         var seen = Set<String>()
         return locations.filter { seen.insert(resolvedPath($0.path)).inserted }
-            .flatMap(FootageSession.directories)
     }
 
     private static func bootDate() -> Date? {
@@ -235,6 +259,7 @@ final class RecordingStore {
         guard let index = recordings.firstIndex(where: { $0.path == url.path }) else { return }
         let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
         recordings[index].bytes = (attributes?[.size] as? NSNumber)?.int64Value ?? recordings[index].bytes
+        recordings[index].details?.seconds = nil
         persist()
     }
 
@@ -259,18 +284,25 @@ final class RecordingStore {
     }
 
     /// `source`: the movie a GIF was made from later on.
+    /// `replaced`: the recording this one took the place of.
     @discardableResult
     func add(_ url: URL, recovered: Bool = false, recordingID: String? = nil,
-             convertedFrom source: URL? = nil) -> RecordingEvent.File {
+             convertedFrom source: URL? = nil, replacing replaced: URL? = nil,
+             details: RecordingDetails? = nil) -> RecordingEvent.File {
         if recovered || recordingID != nil || source.map({ RecordingMark.isRecording($0) }) == true {
             RecordingMark.set(on: url)
         }
         let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
         let bytes = (attributes?[.size] as? NSNumber)?.int64Value ?? 0
         let fileID = Self.fileID(for: url)
+        if let replaced {
+            let paths = [Self.resolvedPath(url.path), Self.resolvedPath(replaced.path)]
+            recordings.removeAll { paths.contains(Self.resolvedPath($0.path)) }
+        }
         recordings.insert(Recording(path: url.path, date: Date(), bytes: bytes,
                                     recovered: recovered ? true : nil,
-                                    fileID: fileID, recordingID: recordingID), at: 0)
+                                    fileID: fileID, recordingID: recordingID,
+                                    details: details), at: 0)
         while recordings.count > Self.maxEntries {
             // Entry only — the file stays on disk and moves to the
             // "Older Recordings" submenu. Deleting here would silently
@@ -279,6 +311,46 @@ final class RecordingStore {
         }
         persist()
         return .init(fileID: fileID, recordingID: recordingID, url: url)
+    }
+
+    // MARK: Details
+
+    /// Read from files whose entries lack them, by path and size.
+    private var fileDetails: [String: RecordingDetails] = [:]
+
+    private static func detailsKey(_ url: URL, _ bytes: Int64) -> String {
+        "\(resolvedPath(url.path))|\(bytes)"
+    }
+
+    /// What is known about a file without opening it.
+    func details(of url: URL, bytes: Int64) -> RecordingDetails {
+        let entry = recordings.first { $0.path == url.path }?.details ?? .init()
+        guard !entry.isMeasured,
+              let read = fileDetails[Self.detailsKey(url, bytes)] else { return entry }
+        return .init(seconds: read.seconds, width: read.width, height: read.height,
+                     source: entry.source, ringSeconds: entry.ringSeconds)
+    }
+
+    /// Opens the file, in the background, if that has not been done yet.
+    /// `handler` is only called if there is anything new.
+    func measure(_ url: URL, bytes: Int64, then handler: @escaping (RecordingDetails) -> Void) {
+        let key = Self.detailsKey(url, bytes)
+        guard fileDetails[key] == nil, !details(of: url, bytes: bytes).isMeasured else { return }
+        // Not again for a file that cannot be read.
+        fileDetails[key] = .init()
+        Task {
+            let read = await Task.detached(priority: .userInitiated) {
+                await RecordingDetails().measured(url)
+            }.value
+            guard read.isMeasured else { return }
+            fileDetails[key] = read
+            let details = details(of: url, bytes: bytes)
+            if let index = recordings.firstIndex(where: { $0.path == url.path && $0.bytes == bytes }) {
+                recordings[index].details = details
+                persist()
+            }
+            handler(details)
+        }
     }
 
     struct OlderFile {
@@ -330,6 +402,7 @@ final class RecordingStore {
             recordings = existing
             persist()
         }
+        dropFootageOfMissingFiles()
     }
 
     /// Removes everything screc lists: the recents plus the older files in
@@ -340,12 +413,14 @@ final class RecordingStore {
         remove(recordings.map(\.url) + olderRecordings().map(\.url), toTrash: toTrash)
         recordings = []
         persist()
+        dropFootageOfMissingFiles()
     }
 
     /// Removes only the overhang — the older files beyond the recents list.
     /// The recents themselves stay untouched.
     func clearOlder(toTrash: Bool) {
         remove(olderRecordings().map(\.url), toTrash: toTrash)
+        dropFootageOfMissingFiles()
     }
 
     /// Deletes a single recording, whether it is in the recents list or among
@@ -354,6 +429,7 @@ final class RecordingStore {
     /// outright since those files are throwaway by design.
     func delete(_ url: URL) {
         remove([url], toTrash: Prefs.storageChoice != "tmp")
+        dropFootageOfMissingFiles()
         let resolved = Self.resolvedPath(url.path)
         if let index = recordings.firstIndex(where: {
             Self.resolvedPath($0.path) == resolved

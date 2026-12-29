@@ -153,6 +153,8 @@ final class AppState: ObservableObject {
     private(set) var lastSaveError: String?
     private var feedbackTimer: Timer?
     private var session: FootageSession?
+    /// What is being recorded, as the list of recordings calls it.
+    private var source: String?
     /// Numbers the clips of a session, in the order they were cut.
     private var clipCount = 0
     /// When the part being recorded began — what its file is named after.
@@ -196,6 +198,13 @@ final class AppState: ObservableObject {
     init(store: RecordingStore) {
         self.store = store
         self.defaultMode = Self.loadDefaultMode()
+        store.onFilesChange = { [weak self] in
+            // Deleted is deleted, also if the recording in progress goes on
+            // with it.
+            guard let self, phase == .recording, let engine, let earlier = engine.earlier,
+                  !earlier.manifest.file.isUnchanged else { return }
+            engine.forgetEarlier()
+        }
     }
 
     // MARK: - Recording
@@ -411,6 +420,7 @@ final class AppState: ObservableObject {
     private func startRecording(_ request: CaptureRequest) {
         guard phase == .idle, !isStarting, let run else { return }
         isStarting = true
+        source = nil
         startup = Task {
             defer { startup = nil }
             do {
@@ -421,7 +431,9 @@ final class AppState: ObservableObject {
                     // demand the permission we are pretending to have).
                     target = .synthetic(Self.syntheticSize(for: request))
                 case .focusedWindow:
-                    target = .window(try await FocusedWindow.find())
+                    let window = try await FocusedWindow.find()
+                    source = window.owningApplication?.applicationName
+                    target = .window(window)
                 case .display(let displayID):
                     target = .display(try await Self.display(withID: displayID))
                 case .region(let displayID, let rect):
@@ -429,6 +441,7 @@ final class AppState: ObservableObject {
                 case .pinnedWindow(let selection):
                     target = try await Self.pinnedTarget(for: selection)
                     currentPinned = selection
+                    source = selection.ownerName.isEmpty ? nil : selection.ownerName
                     currentPinnedDisplayID = Self.screenContaining(selection.frame)?.displayID ?? 0
                 }
                 try await begin(target: target, request: request)
@@ -564,8 +577,10 @@ final class AppState: ObservableObject {
                 }
                 let file = await Self.convertIfSmall(movie.url, duration: clip.duration,
                                                      config: config)
+                let details = await self.details(
+                    of: file, config: config, source: self.source ?? Self.sourceName(run: self.run?.mode))
                 let saved = store.add(try store.place(file, in: session.storage, date: date),
-                                      recordingID: run)
+                                      recordingID: run, details: details)
                 if file != movie.url { try? FileManager.default.removeItem(at: movie.url) }
                 lastSaveError = nil
                 showSaveFeedback(.saved)
@@ -654,7 +669,12 @@ final class AppState: ObservableObject {
         Task {
             let end = await finishFootage(of: engine, session: session, run: run.id,
                                           interactive: interactive, cutShort: cause != nil)
-            if end.outcome.keepsFootage { session.abandon() } else { session.remove() }
+            if end.outcome.keepsFootage || end.isParked {
+                session.abandon()
+            } else {
+                session.remove()
+            }
+            engine.earlier?.finish()
             self.engine = nil
             self.captureAnchor = nil
             self.session = nil
@@ -686,6 +706,8 @@ final class AppState: ObservableObject {
         var notes: [String] = []
         /// The recordings themselves succeeded; the MP4s were kept.
         var gifErrors: [Error] = []
+        /// The footage stays for the next recording of this kind.
+        var isParked = false
     }
 
     /// Turns everything not saved yet into files. What cannot be is left
@@ -737,7 +759,16 @@ final class AppState: ObservableObject {
             do {
                 let done = try await finish(rest, date: ring ? Date() : partStarted,
                                             session: session, run: run,
-                                            interactive: interactive, notifies: true)
+                                            interactive: interactive, notifies: true,
+                                            continuing: result.isContinuing ? engine.earlier : nil,
+                                            keepsFootage: ring)
+                // From here on its content is in the new file, or the user
+                // has done something else with it.
+                engine.earlier?.spend()
+                if let kind = engine.ringKind, !end.outcome.keepsFootage {
+                    end.isParked = await park(done, of: session, kind: kind)
+                }
+                if ring, !end.isParked { done.clip.release() }
                 end.ending = .saved(done.file)
                 end.notes += done.notes
                 end.outcome.savedAtEnd = true
@@ -765,8 +796,42 @@ final class AppState: ObservableObject {
         return end
     }
 
+    /// Keeps the footage of a ring recording that was just saved, for the next
+    /// one of its kind to go on with.
+    private func park(_ done: Finished, of session: FootageSession, kind: RingKind) async -> Bool {
+        let (clip, url, source) = (done.clip, done.file.url, done.source)
+        let isParked = await Task.detached {
+            do {
+                try ParkedFootage.park(clip, of: session, kind: kind, file: url, source: source)
+                return true
+            } catch {
+                Log.store.notice("""
+                    the next recording starts afresh: \
+                    \(error.localizedDescription, privacy: .public)
+                    """)
+                return false
+            }
+        }.value
+        let locations = RecordingStore.footageLocations()
+        ParkedFootage.drop(kind, in: locations, except: isParked ? session.directory : nil)
+        ParkedFootage.tidy(in: locations)
+        return isParked
+    }
+
+    /// `source` is more exact than the kind of target only if everything in the
+    /// file is from there.
+    private func details(of file: URL, config: RecordingConfig,
+                         source: String?) async -> RecordingDetails {
+        let details = RecordingDetails(source: source,
+                                       ringSeconds: config.ringSeconds > 0 ? config.ringSeconds : nil)
+        return await Task.detached { await details.measured(file) }.value
+    }
+
     private struct Finished {
         var file: RecordingEvent.File
+        /// What is in it.
+        var clip: Clip
+        var source: String?
         /// What someone who could not be asked or alerted should know.
         var notes: [String] = []
         /// The recording itself succeeded; the MP4 was kept.
@@ -776,10 +841,18 @@ final class AppState: ObservableObject {
     /// The end of a recording: like `save`, but with the status item showing
     /// progress and, if the user is there, with questions and alerts allowed.
     /// `movie` is the clip if an earlier attempt got as far as joining it.
+    /// With `continuing`, the file takes the place of that recording's.
     private func finish(_ clip: Clip, movie joined: ClipFinisher.Movie? = nil, date: Date,
                         session: FootageSession, run: String, interactive: Bool,
-                        notifies: Bool) async throws -> Finished {
+                        notifies: Bool, continuing earlier: ParkedFootage.Taken? = nil,
+                        keepsFootage: Bool = false) async throws -> Finished {
         guard let config = activeConfig else { throw CancellationError() }
+        if let earlier, !earlier.manifest.file.isUnchanged {
+            // Deleted, renamed or edited: that is the user's now.
+            return try await finish(clip.newPart, date: date, session: session, run: run,
+                                    interactive: interactive, notifies: notifies,
+                                    keepsFootage: keepsFootage)
+        }
         finishingLabel = "saving…"
         var notes: [String] = []
         var movie: ClipFinisher.Movie
@@ -787,7 +860,16 @@ final class AppState: ObservableObject {
             movie = joined
         } else {
             clipCount += 1
-            movie = try await ClipFinisher.movie(from: clip, number: clipCount, in: session)
+            do {
+                movie = try await ClipFinisher.movie(from: clip, number: clipCount, in: session,
+                                                     keepsFootage: keepsFootage)
+            } catch where clip.earlierCount > 0 {
+                // What there was before has been saved, so it is not needed.
+                Log.engine.error("not joined with the last one: \(error.localizedDescription)")
+                return try await finish(clip.newPart, date: date, session: session, run: run,
+                                        interactive: interactive, notifies: notifies,
+                                        keepsFootage: keepsFootage)
+            }
         }
         if movie.tracks.contains(.microphone) {
             finishingLabel = "mixing…"
@@ -825,12 +907,31 @@ final class AppState: ObservableObject {
                 notes.append("Kept as MP4: more than \(Self.gifFrameWarningThreshold) GIF frames.")
             }
         }
-        let url = try store.place(file, in: session.storage, date: date)
+        var source = source
+        if clip.earlierCount > 0, let earlier, earlier.manifest.source != source { source = nil }
+        let details = await details(of: file, config: config,
+                                    source: source ?? Self.sourceName(run: self.run?.mode))
+        var url: URL?
+        // A movie that should have become a GIF does not replace one.
+        if let earlier, gifError == nil {
+            url = try ParkedFootage.replace(earlier.manifest.file, with: file)
+            if url == nil, clip.earlierCount > 0 {
+                // Something happened to the file just now.
+                for leftover in Set([file, movie.url]) {
+                    try? FileManager.default.removeItem(at: leftover)
+                }
+                return try await finish(clip.newPart, date: date, session: session, run: run,
+                                        interactive: interactive, notifies: notifies,
+                                        keepsFootage: keepsFootage)
+            }
+        }
+        let replaced = url == nil ? nil : earlier?.manifest.file.url
+        let place = try url ?? store.place(file, in: session.storage, date: date)
         // Only now: until then the MP4 is what a failure would leave.
         if file != movie.url { try? FileManager.default.removeItem(at: movie.url) }
-        let saved = store.add(url, recordingID: run)
-        if notifies { Notifier.recordingFinished(url: url, mayAsk: interactive) }
-        return Finished(file: saved, notes: notes, gifError: gifError)
+        let saved = store.add(place, recordingID: run, replacing: replaced, details: details)
+        if notifies { Notifier.recordingFinished(url: place, mayAsk: interactive) }
+        return Finished(file: saved, clip: clip, source: source, notes: notes, gifError: gifError)
     }
 
     private func mixMicrophone(into movie: inout ClipFinisher.Movie,
@@ -867,7 +968,12 @@ final class AppState: ObservableObject {
                                                loopForever: params.loop,
                                                dither: params.dither,
                                                onProgress: progressSink())
-                store.add(gifURL, convertedFrom: movieURL)
+                let entry = store.recordings.first { $0.path == movieURL.path }?.details
+                let details = await Task.detached {
+                    await RecordingDetails(source: entry?.source, ringSeconds: entry?.ringSeconds)
+                        .measured(gifURL)
+                }.value
+                store.add(gifURL, convertedFrom: movieURL, details: details)
             } catch {
                 presentError(error, title: "GIF conversion failed")
             }
@@ -965,6 +1071,16 @@ final class AppState: ObservableObject {
 
     // MARK: - Internals
 
+    private static func sourceName(run mode: String?) -> String? {
+        switch mode {
+        case "focused_window": "Focused Window"
+        case "window": "Selected Window"
+        case "region": "Region"
+        case "display": "Display"
+        default: nil
+        }
+    }
+
     private func begin(target: CaptureTarget, request: CaptureRequest) async throws {
         let config = PresetLibrary.currentConfig
         activeConfig = config
@@ -973,12 +1089,15 @@ final class AppState: ObservableObject {
         let overlaySource = Prefs.needsInputOverlay ? inputOverlay?.start() : nil
         let session = try RecordingStore.makeFootageSession(manifest: .init(
             started: Date(), micGain: Prefs.micGain,
-            audioBitrateKbps: config.audioBitrateKbps, audioChannels: config.audioChannels))
+            audioBitrateKbps: config.audioBitrateKbps, audioChannels: config.audioChannels,
+            source: source ?? Self.sourceName(run: request.modeName),
+            ringSeconds: config.ringSeconds > 0 ? config.ringSeconds : nil))
         self.session = session
         clipCount = 0
         lastSaveError = nil
         let engine = ScreenRecorderEngine(target: target, config: config, session: session,
-                                          overlay: overlaySource,
+                                          mode: request.modeName,
+                                          byAgent: run?.origin.isAgent == true, overlay: overlaySource,
                                           overlayArea: Self.captureArea(for: request))
         engine.onStatsUpdate = { [weak self] stats in
             self?.stats = stats
@@ -1004,16 +1123,22 @@ final class AppState: ObservableObject {
         if frameLimit > 0 { engine.syntheticFrameLimit = frameLimit }
         #endif
         captureAnchor = CaptureAnchorWindow.show()
-        try await engine.start()
-        if run?.cancelledBy != nil {
-            _ = try? await engine.stop()
-            throw CancellationError()
+        do {
+            try await engine.start()
+            if run?.cancelledBy != nil {
+                _ = try? await engine.stop()
+                throw CancellationError()
+            }
+        } catch {
+            engine.earlier?.finish()
+            throw error
         }
         partStarted = Date()
         self.engine = engine
         onExclusionChange?()
         // So the status item has its final width from the start.
-        stats = RecordingStats(ringLength: TimeInterval(config.ringSeconds))
+        stats = RecordingStats(buffered: engine.bufferedAtStart,
+                               ringLength: TimeInterval(config.ringSeconds))
         phase = .recording
         presentIndicators(for: request)
         if let earlyStop { endedByItself(earlyStop) }
@@ -1087,6 +1212,8 @@ final class AppState: ObservableObject {
                   let window = content.windows.first(where: { $0.windowID == windowID })
             else { return }
             engine.switchToWindow(window)
+            // More than one app: its name would say too little.
+            if let name = source, window.owningApplication?.applicationName != name { source = nil }
         }
     }
 

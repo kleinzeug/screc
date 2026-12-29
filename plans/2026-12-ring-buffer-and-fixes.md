@@ -56,8 +56,9 @@ it. The user's history is empty, so they have never seen it.
   hotkey, default ⌘⌃⇧0 (check system conflicts).
 - Pause/resume appends to the buffer with a clean cut. Buffer length counts
   recorded time, not paused time.
-- **(override)** Normal stop in ring mode saves the last X and clears the buffer.
-  Every new start begins empty.
+- Normal stop in ring mode saves the last X. **(changed 2026-12-29)** The next
+  recording of the same kind goes on with it, see *Going on* below. (Before: the
+  buffer was cleared, and every new start began empty.)
 - The result is always one continuous, ordinary MP4. No re-encoding.
 - Saves run in the background and may overlap; keep them ordered. Feedback is a
   short checkmark/"saved" in the status item, then live stats again. No
@@ -70,6 +71,47 @@ it. The user's history is empty, so they have never seen it.
 - Failure to save leaves the recording running and is reported without
   activating the app or opening a modal alert.
 
+### Going on (added 2026-12-29)
+A ring recording goes on with the most recent earlier one of the same *kind*, also
+after other recordings in between and after a relaunch.
+
+- Same kind: the whole `RecordingConfig`, the mode (focused window, selected window,
+  region, display), the pixel size and the sound tracks. Not which region, window or
+  display. The user's recordings and those of agents go on separately, so an agent
+  never replaces a file of the user's.
+- The earlier footage is in the buffer from the start. Stopping replaces the earlier
+  file with the last X of both: same name, new file ID, top of the recents. Clips from
+  save-and-continue are never replaced.
+- When a recording ends, its chunks stay in its hidden folder with `parked.json`: the
+  kind, the chunks with their sizes, and size and dates of the file they became.
+- The new recording has a folder of its own and reads the old chunks where they are.
+  They are only deleted once three seconds are recorded, so a start by mistake, a
+  failed one and a discarded take leave everything as it was.
+- The seam is where a sound packet of the old encoder ends, at most 21 ms after the
+  old end; until then the last frame stands. The new encoder starts a little earlier
+  with silence, so that its packets fit on. One packet at the seam is a blend.
+- Formats are compared byte by byte: sound before the start, the picture after its
+  first frame. If they differ, or a chunk is missing or has another size, the recording
+  starts afresh. If joining fails, the new part is saved alone, as a new file.
+- The old file is replaced by `rename` when the new one is complete, and only if it is
+  as screc left it. Deleted, renamed, moved, edited: the new part becomes a new file
+  without the old footage, also if that happens while recording.
+- A GIF whose conversion fails is saved as a new MP4 beside the old GIF. A GIF that
+  got too long becomes an MP4 of the same name.
+- After a crash only the new part is recovered; the old one is in its file.
+- Kept footage goes with its file: at once with Delete, Clear All and Clear Older, and
+  when the menu opens if it was deleted elsewhere. Three kinds are kept, the oldest go
+  first, and all go before space gets too low to record. The microphone's gain at the
+  end counts for all of the file.
+- While a recording goes on with another, the old file and up to two rings of footage
+  are on disk; after its first seconds the old footage shrinks as the new one grows.
+
+### Recent recordings in the menu (added 2026-12-29)
+Two lines like the recent settings (`MenuRow`): "2:31 · Region 1280 × 720 · last
+5 min · 54.8 MB", and the file name below. Window recordings have the app's name, unless
+more than one app was recorded. Older entries and older files are measured in the
+background when the menu opens. The ⌥ ⌘ ⇧ alternates have two lines as well.
+
 ### Constraints
 - One encoder session; audio and video seamless across chunk boundaries. Spike
   the mechanism first. Try AVAssetWriter's segmented (fMP4) output plus a
@@ -79,7 +121,7 @@ it. The user's history is empty, so they have never seen it.
 - Keep chunk writing behind a narrow interface: live streaming, designed next,
   will probably need to own the encoder and tap the encoded frames.
 - Disk use stays bounded at about X plus one chunk, plus chunks pinned by a save
-  in progress. Handle a full disk by keeping what is saved.
+  in progress and footage kept for later recordings. Handle a full disk by keeping what is saved.
 - Chunks must be invisible to `olderRecordings()`, Clear All, and the pre-boot
   purge (all scan for `.mp4`/`.gif`), and still get purged by boot in the
   sandboxed build. The stats byte count reads a single file today.

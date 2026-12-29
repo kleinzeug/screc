@@ -70,7 +70,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.accessory)
         permissions.refresh()
         store = RecordingStore()
-        Task { [store] in await FootageRecovery.run(store: store!) }
+        Task { [store] in await store!.recoverFootage() }
         state = AppState(store: store)
         regionController = RegionSelectionController()
         state.regionSelector = regionController

@@ -100,6 +100,13 @@ enum ClipJoiner {
             let next = position + 1 < shown.count ? samples[shown[position + 1]].pts : end
             samples[index].duration = CMTimeSubtract(next, samples[index].pts)
         }
+        // Where a recording goes on with an earlier one, a new encoder begins,
+        // which knows nothing of the decode times before. They have to rise.
+        for index in samples.indices.dropLast().reversed()
+        where samples[index].dts >= samples[index + 1].dts {
+            samples[index].dts = CMTimeSubtract(
+                samples[index + 1].dts, CMTime(value: 1, timescale: VideoClock.timescale))
+        }
         return samples
     }
 
@@ -107,7 +114,13 @@ enum ClipJoiner {
     private static func packets(_ chunks: [ChunkFile.Contents], track: FootageTrack,
                                 end: CMTime) -> [EncodedSample] {
         var last = CMTime.negativeInfinity
-        return chunks.flatMap(\.samples).filter { $0.track == track && $0.pts < end }
+        return chunks.flatMap { chunk in
+            // At the end of a recording there is some silence on top, in whose
+            // place the sound of the next one comes.
+            chunk.samples.filter {
+                $0.track == track && $0.pts < min(chunk.end ?? end, end)
+            }
+        }
             .sorted { $0.pts < $1.pts }
             .filter { sample in
                 defer { last = max(last, sample.pts) }

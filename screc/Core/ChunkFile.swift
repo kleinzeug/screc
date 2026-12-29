@@ -105,6 +105,19 @@ enum ChunkFile {
         }
     }
 
+    /// Lets a closed chunk last until `end`, a moment longer than before: of
+    /// two ends the later record counts.
+    static func extend(_ url: URL, to end: CMTime) throws {
+        let time = encode(end)
+        var record = Data([Kind.end.rawValue])
+        withUnsafeBytes(of: UInt32(time.count).littleEndian) { record.append(contentsOf: $0) }
+        record.append(time)
+        let handle = try FileHandle(forWritingTo: url)
+        defer { try? handle.close() }
+        try handle.seekToEnd()
+        try handle.write(contentsOf: record)
+    }
+
     // MARK: Reading
 
     struct Contents {
@@ -112,6 +125,9 @@ enum ChunkFile {
         /// Nil if the chunk was never closed, i.e. after a crash.
         var end: CMTime?
         var formats: [FootageTrack: CMFormatDescription] = [:]
+        /// The formats as they are in the file. Only these can be compared: one
+        /// that was read back does not equal the one it was written from.
+        var formatData: [FootageTrack: Data] = [:]
         /// In file order — decode order within each track. The payloads are
         /// slices of the memory-mapped file.
         var samples: [EncodedSample] = []
@@ -148,8 +164,9 @@ enum ChunkFile {
                 contents?.end = time(in: data, at: body)
             case .format:
                 guard length > 1, let track = FootageTrack(rawValue: data[body]) else { break records }
-                contents?.formats[track] = format(from: data.subdata(in: body + 1..<body + length),
-                                                  track: track)
+                let stored = data.subdata(in: body + 1..<body + length)
+                contents?.formatData[track] = stored
+                contents?.formats[track] = format(from: stored, track: track)
             case .sample:
                 guard length >= sampleHeaderLength,
                       let track = FootageTrack(rawValue: data[body]) else { break records }
@@ -199,7 +216,7 @@ enum ChunkFile {
 
     /// Format descriptions travel as the sample descriptions a movie file
     /// would hold, codec parameters included.
-    fileprivate static func encode(_ format: CMFormatDescription) throws -> Data {
+    static func encode(_ format: CMFormatDescription) throws -> Data {
         var block: CMBlockBuffer?
         let status = format.mediaType == .video
             ? CMVideoFormatDescriptionCopyAsBigEndianImageDescriptionBlockBuffer(

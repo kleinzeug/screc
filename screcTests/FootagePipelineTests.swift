@@ -37,9 +37,14 @@ final class FootagePipelineTests: XCTestCase {
         private var pool: CVPixelBufferPool?
         private(set) var frame = 0
         private var audio = 0
+        private let firstFrame: Int
 
+        /// `number`: of the first frame. What is recorded goes on with `earlier`.
         init(_ config: RecordingConfig, in directory: URL, queue: DispatchQueue,
-             microphone: Bool = false) throws {
+             microphone: Bool = false, continuing earlier: ParkedFootage.Taken? = nil,
+             number: Int = 0) throws {
+            frame = number
+            firstFrame = number
             self.queue = queue
             self.microphone = microphone
             var tracks = [FootageRecorder.AudioTrack(track: .systemAudio, channels: 2,
@@ -47,10 +52,15 @@ final class FootagePipelineTests: XCTestCase {
             if microphone { tracks.append(.init(track: .microphone, channels: 1, bitrate: 96_000)) }
             recorder = try FootageRecorder(width: 640, height: 360, config: config, audio: tracks,
                                            directory: directory, queue: queue,
+                                           continuing: earlier?.footage,
+                                           onEarlierSpent: { earlier?.spend() },
                                            onFailure: { XCTFail("\($0)") })
         }
 
-        var time: CMTime { CMTime(value: CMTimeValue(frame * 90_000 / fps), timescale: 90_000) }
+        var time: CMTime {
+            CMTimeAdd(recorder.start, CMTime(
+                value: CMTimeValue((frame - firstFrame) * 90_000 / fps), timescale: 90_000))
+        }
 
         /// `every` > 1 leaves out frames, like an idle screen does.
         func record(frames: Int, every: Int = 1) {
@@ -61,14 +71,16 @@ final class FootagePipelineTests: XCTestCase {
                         XCTAssertTrue(recorder.appendFrame(pixels, at: time))
                     }
                     frame += 1
-                    while audio + 960 <= frame * 48_000 / fps {
-                        let at = CMTime(value: CMTimeValue(audio), timescale: 48_000)
+                    while audio + 960 <= (frame - firstFrame) * 48_000 / fps {
+                        // The tone goes on where the earlier one ended.
+                        let position = audio + Int((recorder.start.seconds * 48_000).rounded())
+                        let at = CMTime(value: CMTimeValue(position), timescale: 48_000)
                         recorder.appendAudio(SyntheticSource.makeTone(
-                            frequency: 440, position: audio, count: 960, at: at)!,
+                            frequency: 440, position: position, count: 960, at: at)!,
                             at: at, track: .systemAudio)
                         if microphone {
                             recorder.appendAudio(SyntheticSource.makeTone(
-                                frequency: 1000, position: audio, count: 960, at: at)!,
+                                frequency: 1000, position: position, count: 960, at: at)!,
                                 at: at, track: .microphone)
                         }
                         audio += 960
@@ -450,5 +462,413 @@ final class FootagePipelineTests: XCTestCase {
         XCTAssertNotNil(FootageSession(abandoned: session.directory))
         session.remove()
         XCTAssertTrue(FootageSession.directories(in: directory).isEmpty)
+    }
+}
+
+// MARK: - Going on with an earlier ring recording
+
+extension FootagePipelineTests {
+    private struct Ended {
+        var file: URL
+        var folder: URL
+        var clip: Clip
+        var kind: RingKind
+    }
+
+    private func kind(_ config: RecordingConfig, mode: String = "region",
+                      microphone: Bool = false, width: Int = 640) -> RingKind {
+        RingKind(config: config, mode: mode, width: width, height: 360,
+                 sound: microphone ? [1, 2] : [1])
+    }
+
+    private func newSession() throws -> FootageSession {
+        try FootageSession(storage: directory, manifest: .init(
+            started: Date(), micGain: 1, audioBitrateKbps: 96, audioChannels: 2))
+    }
+
+    /// Records like the app does, up to the parked footage. `frames` says how
+    /// many, and the first one's number.
+    @discardableResult
+    private func record(_ config: RecordingConfig, _ frames: Range<Int>, every: Int = 1,
+                        microphone: Bool = false, mode: String = "region") async throws -> Ended {
+        let session = try newSession()
+        let kind = kind(config, mode: mode, microphone: microphone)
+        let earlier = ParkedFootage.take(kind, in: directory)
+        let feed = try Feed(config, in: session.directory, queue: queue, microphone: microphone,
+                            continuing: earlier, number: frames.lowerBound)
+        XCTAssertEqual(feed.recorder.isContinuing, earlier != nil)
+        feed.record(frames: frames.count, every: every)
+        let clip = try XCTUnwrap(feed.finish())
+        XCTAssertEqual(feed.recorder.isContinuing, earlier != nil, "the formats differ")
+        let movie = try await ClipFinisher.movie(from: clip, number: 1, in: session,
+                                                 keepsFootage: true)
+        var file = directory.appendingPathComponent("\(UUID().uuidString).mp4")
+        if let earlier {
+            file = try XCTUnwrap(ParkedFootage.replace(earlier.manifest.file, with: movie.url))
+            earlier.spend()
+        } else {
+            try FileManager.default.moveItem(at: movie.url, to: file)
+        }
+        try ParkedFootage.park(clip, of: session, kind: kind, file: file, source: "Region")
+        session.abandon()
+        earlier?.finish()
+        return Ended(file: file, folder: session.directory, clip: clip, kind: kind)
+    }
+
+    /// The seam is where the two encoders meet; one packet there may be a mix
+    /// of both.
+    private func checkContinued(_ url: URL, frames: Range<Int>, seams: [(frame: Int, time: Double)],
+                                start: Double, line: UInt = #line) async throws {
+        let decoded = try await decode(url)
+        XCTAssertEqual(decoded.frames.map(\.number), Array(frames), line: line)
+        XCTAssertEqual(decoded.frames.first?.time, 0, line: line)
+        for (number, time) in decoded.frames {
+            let (first, base) = seams.last { $0.frame <= number } ?? (0, 0)
+            XCTAssertEqual(time, base + Double(number - first) / 30 - start, accuracy: 0.001,
+                           "frame \(number)", line: line)
+        }
+        let (first, base) = seams.last ?? (0, 0)
+        XCTAssertEqual(decoded.duration, base + Double(frames.upperBound - first) / 30 - start,
+                       accuracy: 0.001, line: line)
+        XCTAssertFalse(decoded.audioTracks.isEmpty, line: line)
+        for (index, channels) in decoded.audioTracks.enumerated() {
+            for samples in channels {
+                XCTAssertEqual(Double(samples.count) / 48_000, decoded.duration, accuracy: 0.05,
+                               line: line)
+                let faults = toneFaults(samples, frequency: index == 0 ? 440 : 1000,
+                                        offset: Int((start * 48_000).rounded()))
+                    .filter { fault in !seams.contains { abs($0.time - start - fault) < 0.06 } }
+                XCTAssertEqual(faults, [], "sound \(index)", line: line)
+            }
+        }
+    }
+
+    private func end(_ ended: Ended) throws -> Double {
+        let parked = try XCTUnwrap(ParkedFootage(ended.folder))
+        return Double(try XCTUnwrap(parked.manifest.chunks.last).end) / 90_000
+    }
+
+    func testARingGoesOnWithTheOneBefore() async throws {
+        for (format, bFrames) in [(RecordingConfig.Format.mp4, true), (.hevc, true), (.mp4, false)] {
+            var config = config(format, ring: 60)
+            config.allowBFrames = bFrames
+            let first = try await record(config, 0..<70, microphone: true)
+            let seam = try end(first)
+            XCTAssertEqual(seam, 70.0 / 30, accuracy: 0.0215)
+            XCTAssertGreaterThanOrEqual(seam, 70.0 / 30)
+            let second = try await record(config, 70..<120, microphone: true)
+            XCTAssertEqual(second.file, first.file)
+            try await checkContinued(second.file, frames: 0..<120, seams: [(70, seam)], start: 0)
+            // And once more.
+            let next = try end(second)
+            let third = try await record(config, 120..<171, microphone: true)
+            try await checkContinued(third.file, frames: 0..<171,
+                                     seams: [(70, seam), (120, next)], start: 0)
+            XCTAssertEqual(FootageSession.directories(in: directory).map(\.lastPathComponent),
+                           [third.folder.lastPathComponent])
+            ParkedFootage.all(in: [directory]).forEach { $0.drop() }
+        }
+    }
+
+    /// An idle screen delivers few frames, and the new encoder starts between
+    /// decode times that are far apart.
+    func testSparseFramesBeforeTheSeam() async throws {
+        let config = config(ring: 60)
+        let seam = try end(try await record(config, 0..<90, every: 15))
+        let second = try await record(config, 90..<150, every: 15)
+        let decoded = try await decode(second.file)
+        XCTAssertEqual(decoded.frames.map(\.number), Array(stride(from: 0, to: 150, by: 15)))
+        XCTAssertEqual(decoded.frames[6].time, seam, accuracy: 0.001)
+    }
+
+    func testTheRingLengthCountsBothTogether() async throws {
+        let config = config(ring: 4)
+        let first = try await record(config, 0..<100)
+        let seam = try end(first)
+        let second = try await record(config, 100..<200)
+        let start = second.clip.start.seconds
+        XCTAssertGreaterThanOrEqual(second.clip.duration, 4)
+        XCTAssertLessThan(second.clip.duration, 5.1)
+        XCTAssertEqual(second.clip.earlierCount, 2)
+        XCTAssertEqual(start, 2, accuracy: 0.001)
+        try await checkContinued(second.file, frames: 60..<200, seams: [(100, seam)], start: start)
+        // The new one alone fills the ring.
+        let third = try await record(config, 200..<350)
+        XCTAssertEqual(third.clip.earlierCount, 0)
+        XCTAssertEqual(third.file, first.file)
+        let decoded = try await decode(third.file)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(decoded.frames.first).number, 200)
+        XCTAssertGreaterThanOrEqual(decoded.duration, 4)
+    }
+
+    func testASaveIncludesTheEarlierFootage() async throws {
+        let config = config(ring: 60)
+        let first = try await record(config, 0..<70)
+        let session = try newSession()
+        let earlier = try XCTUnwrap(ParkedFootage.take(first.kind, in: directory))
+        let feed = try Feed(config, in: session.directory, queue: queue, continuing: earlier,
+                            number: 70)
+        XCTAssertEqual(feed.recorder.buffered(at: feed.recorder.start), try end(first),
+                       accuracy: 0.001)
+        // Before there is a new frame there is nothing new to save.
+        let nothing = feed.save()
+        queue.sync { feed.recorder.cutNow(at: feed.recorder.start) }
+        let none = await nothing.value
+        XCTAssertNil(none)
+        feed.record(frames: 20)
+        let save = feed.save()
+        feed.record(frames: 20)
+        let saved = await save.value
+        try await checkContinued(try await movie(saved, "saved"), frames: 0..<90,
+                                 seams: [(70, try end(first))], start: 0)
+        _ = feed.finish()
+        earlier.finish()
+        session.remove()
+        // A start that came to nothing: all is as it was.
+        XCTAssertNotNil(ParkedFootage.take(first.kind, in: directory))
+    }
+
+    func testAShortRecordingLeavesTheEarlierOneAsItWas() async throws {
+        let config = config(ring: 3)
+        let first = try await record(config, 0..<110)
+        let before = try Data(contentsOf: first.file)
+        for frames in [80, 100] {
+            let session = try newSession()
+            let earlier = try XCTUnwrap(ParkedFootage.take(first.kind, in: directory))
+            // In use: neither another recording nor a clean-up gets it.
+            XCTAssertNil(ParkedFootage.take(first.kind, in: directory))
+            ParkedFootage.tidy(in: [directory])
+            let feed = try Feed(config, in: session.directory, queue: queue, continuing: earlier)
+            feed.record(frames: frames)
+            _ = feed.finish()
+            session.remove()
+            // From three seconds on it is used up, as nothing is discarded then.
+            XCTAssertEqual(earlier.isSpent, frames >= 90)
+            earlier.finish()
+            XCTAssertEqual(FileManager.default.fileExists(atPath: first.folder.path), frames < 90)
+        }
+        XCTAssertEqual(try Data(contentsOf: first.file), before)
+    }
+
+    func testForgettingTheEarlierRecording() async throws {
+        let config = config(ring: 60)
+        let first = try await record(config, 0..<70)
+        let session = try newSession()
+        let earlier = try XCTUnwrap(ParkedFootage.take(first.kind, in: directory))
+        let feed = try Feed(config, in: session.directory, queue: queue, continuing: earlier,
+                            number: 70)
+        feed.record(frames: 40)
+        queue.sync { feed.recorder.forgetEarlier() }
+        XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: first.folder.path)
+            .contains { $0.hasSuffix("footage") })
+        feed.record(frames: 40)
+        let clip = try XCTUnwrap(feed.finish())
+        XCTAssertEqual(clip.earlierCount, 0)
+        let decoded = try await decode(try await movie(clip, "new"))
+        XCTAssertEqual(decoded.frames.map(\.number), Array(70..<150))
+        earlier.finish()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: first.folder.path))
+    }
+
+    func testTheNewPartAlone() async throws {
+        let config = config(ring: 60)
+        try await record(config, 0..<70)
+        let session = try newSession()
+        let earlier = try XCTUnwrap(ParkedFootage.take(kind(config), in: directory))
+        let feed = try Feed(config, in: session.directory, queue: queue, continuing: earlier,
+                            number: 70)
+        feed.record(frames: 60)
+        let clip = try XCTUnwrap(feed.finish())
+        let decoded = try await decode(try await movie(clip.newPart, "part"))
+        XCTAssertEqual(decoded.frames.map(\.number), Array(70..<130))
+        XCTAssertEqual(decoded.frames.first?.time, 0)
+        XCTAssertEqual(decoded.duration, 2, accuracy: 0.001)
+        // Where it begins, a packet or two of silence may still sound along.
+        XCTAssertEqual(toneFaults(decoded.audioTracks[0][0], frequency: 440,
+                                  offset: Int((feed.recorder.start.seconds * 48_000).rounded()))
+            .filter { $0 > 0.06 }, [])
+    }
+
+    /// Every difference in what is recorded, and every sign of damage.
+    func testOtherKindsAndDamagedFootageStartAfresh() async throws {
+        let config = config(ring: 60)
+        let ended = try await record(config, 0..<70)
+        var others = [kind(config, mode: "display"), kind(config, microphone: true),
+                      kind(config, width: 642)]
+        var byAgent = kind(config)
+        byAgent.byAgent = true
+        others.append(byAgent)
+        for change in [{ $0.ringSeconds = 30 }, { $0.videoBitrateKbps = 900 },
+                       { $0.audioChannels = 1 }] as [(inout RecordingConfig) -> Void] {
+            var other = config
+            change(&other)
+            others.append(kind(other))
+        }
+        for other in others { XCTAssertNil(ParkedFootage.take(other, in: directory)) }
+        XCTAssertNotNil(ParkedFootage(ended.folder))
+
+        let chunk = ChunkFile.url(in: ended.folder, id: 1)
+        let file = ended.file
+        let elsewhere = directory.appendingPathComponent("elsewhere.mp4")
+        let files = FileManager.default
+        for (index, damage) in ([
+            { try files.removeItem(at: chunk) },
+            { try Data([1, 2, 3]).write(to: chunk) },
+            { try files.removeItem(at: file) },
+            { try files.moveItem(at: file, to: elsewhere) },
+            { try Data("mine".utf8).write(to: file) },
+            { try Data("mine".utf8).write(to: file, options: .atomic) },
+        ] as [() throws -> Void]).enumerated() {
+            let copy = directory.appendingPathComponent("copy")
+            let movie = directory.appendingPathComponent("movie")
+            try files.copyItem(at: ended.folder, to: copy)
+            try files.copyItem(at: file, to: movie)
+            try damage()
+            XCTAssertNil(ParkedFootage.take(ended.kind, in: directory), "\(index)")
+            XCTAssertFalse(files.fileExists(atPath: ended.folder.path), "\(index)")
+            // As it was before; a copy keeps the dates.
+            try files.createDirectory(at: ended.folder.deletingLastPathComponent(),
+                                      withIntermediateDirectories: true)
+            try? files.removeItem(at: file)
+            try files.moveItem(at: movie, to: file)
+            try files.moveItem(at: copy, to: ended.folder)
+        }
+        let earlier = ParkedFootage.take(ended.kind, in: directory)
+        XCTAssertNotNil(earlier)
+    }
+
+    func testAnotherPictureFormatStartsAfresh() async throws {
+        let session = try newSession()
+        let ended = try await record(config(ring: 60), 0..<70)
+        let earlier = try XCTUnwrap(ParkedFootage.take(ended.kind, in: directory))
+        var other = config(ring: 60)
+        other.h264Profile = "main"
+        let feed = try Feed(other, in: session.directory, queue: queue, continuing: earlier)
+        XCTAssertTrue(feed.recorder.isContinuing)
+        feed.record(frames: 45)
+        XCTAssertFalse(feed.recorder.isContinuing)
+        let clip = try XCTUnwrap(feed.finish())
+        XCTAssertEqual(clip.earlierCount, 0)
+        let decoded = try await decode(try await movie(clip, "main"))
+        XCTAssertEqual(decoded.frames.map(\.number), Array(0..<45))
+    }
+
+    func testOnlyThreeKindsStayAndGoWithTheirFiles() async throws {
+        var ended: [Ended] = []
+        for ring in [30, 31, 32, 33] { ended.append(try await record(config(ring: ring), 0..<35)) }
+        ParkedFootage.tidy(in: [directory])
+        let exists = { (folder: URL) in FileManager.default.fileExists(atPath: folder.path) }
+        XCTAssertEqual(ended.map { exists($0.folder) }, [false, true, true, true])
+        try FileManager.default.removeItem(at: ended[2].file)
+        ParkedFootage.tidy(in: [directory])
+        XCTAssertEqual(ended.map { exists($0.folder) }, [false, true, false, true])
+        // Space for a new recording comes from the oldest.
+        var free: Int64 = 10
+        XCTAssertTrue(ParkedFootage.makeRoom(for: 20, in: directory) {
+            defer { free += 10 }
+            return free
+        })
+        XCTAssertEqual(ended.map { exists($0.folder) }, [false, false, false, true])
+        XCTAssertFalse(ParkedFootage.makeRoom(for: 20, in: directory) { 100 })
+    }
+
+    func testReplacingTheFile() async throws {
+        let files = FileManager.default
+        func file(_ name: String, _ text: String) throws -> URL {
+            let url = directory.appendingPathComponent(name)
+            try Data(text.utf8).write(to: url)
+            return url
+        }
+        let old = try file("a.mp4", "old")
+        let saved = try XCTUnwrap(ParkedFootage.SavedFile(old))
+        XCTAssertEqual(try ParkedFootage.replace(saved, with: file("new.mp4", "new")), old)
+        XCTAssertEqual(try String(contentsOf: old, encoding: .utf8), "new")
+        XCTAssertNotEqual(ParkedFootage.SavedFile(old)?.created, saved.created)
+        // Not the file it was any more.
+        let next = try file("next.mp4", "next")
+        XCTAssertNil(try ParkedFootage.replace(saved, with: next))
+        XCTAssertEqual(try String(contentsOf: old, encoding: .utf8), "new")
+        XCTAssertTrue(files.fileExists(atPath: next.path))
+        // A movie in place of a GIF.
+        let gif = try file("b.gif", "gif")
+        let url = try ParkedFootage.replace(try XCTUnwrap(ParkedFootage.SavedFile(gif)), with: next)
+        XCTAssertEqual(url?.lastPathComponent, "b.mp4")
+        XCTAssertFalse(files.fileExists(atPath: gif.path))
+        // Unless something else has that name.
+        let other = try file("a.gif", "gif")
+        XCTAssertNil(try ParkedFootage.replace(try XCTUnwrap(ParkedFootage.SavedFile(other)),
+                                               with: try file("c.mp4", "c")))
+        // The new one is missing: the old one stays.
+        let now = try XCTUnwrap(ParkedFootage.SavedFile(old))
+        XCTAssertThrowsError(try ParkedFootage.replace(
+            now, with: directory.appendingPathComponent("none.mp4")))
+        XCTAssertTrue(now.isUnchanged)
+    }
+
+    /// What `FootageRecovery` made, by the numbers of the frames.
+    private func recover() async throws -> [[Int]] {
+        let movies = await Self.recover(in: directory)
+        var numbers: [[Int]] = []
+        for movie in movies {
+            numbers.append(try await decode(movie).frames.map(\.number))
+            try FileManager.default.removeItem(at: movie)
+        }
+        return numbers
+    }
+
+    @MainActor
+    private static func recover(in directory: URL) async -> [URL] {
+        var movies: [URL] = []
+        await FootageRecovery.run(FootageSession.directories(in: directory)) { movie, _ in
+            let url = directory.appendingPathComponent("recovered-\(movies.count).mp4")
+            try FileManager.default.moveItem(at: movie.url, to: url)
+            movies.append(url)
+        }
+        return movies
+    }
+
+    func testACrashWhileGoingOn() async throws {
+        let config = config(ring: 60)
+        let ended = try await record(config, 0..<70)
+        let before = try XCTUnwrap(ParkedFootage.SavedFile(ended.file))
+        // Parked footage is nothing to recover.
+        var recovered = try await recover()
+        XCTAssertEqual(recovered, [])
+        XCTAssertNotNil(ParkedFootage(ended.folder))
+
+        let session = try newSession()
+        let earlier = try XCTUnwrap(ParkedFootage.take(ended.kind, in: directory))
+        let feed = try Feed(config, in: session.directory, queue: queue, continuing: earlier,
+                            number: 70)
+        feed.record(frames: 100)
+        queue.sync { feed.recorder.requestClip { _ in }; feed.recorder.cutNow(at: feed.time) }
+        session.abandon()
+        earlier.finishAsInACrash()
+        recovered = try await recover()
+        // The new part; the old one is in its file, which nobody touched.
+        XCTAssertEqual(recovered, [Array(70..<170)])
+        XCTAssertTrue(before.isUnchanged)
+        let old = try await decode(ended.file)
+        XCTAssertEqual(old.frames.map(\.number), Array(0..<70))
+        ParkedFootage.tidy(in: [directory])
+        XCTAssertEqual(FootageSession.directories(in: directory), [])
+    }
+
+    /// A finished movie that has not found its place, next to its footage.
+    func testACrashBeforeTheMovieWasInPlace() async throws {
+        let config = config(ring: 60)
+        let ended = try await record(config, 0..<70)
+        let session = try newSession()
+        let earlier = try XCTUnwrap(ParkedFootage.take(ended.kind, in: directory))
+        let feed = try Feed(config, in: session.directory, queue: queue, continuing: earlier,
+                            number: 70)
+        feed.record(frames: 60)
+        let clip = try XCTUnwrap(feed.finish())
+        _ = try await ClipFinisher.movie(from: clip, number: 1, in: session, keepsFootage: true)
+        XCTAssertTrue(session.hasFootage)
+        session.abandon()
+        earlier.finishAsInACrash()
+        let recovered = try await recover()
+        XCTAssertEqual(recovered, [Array(0..<130)])
     }
 }

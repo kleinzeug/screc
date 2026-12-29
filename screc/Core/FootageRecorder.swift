@@ -6,19 +6,34 @@ final class Clip: @unchecked Sendable {
     let chunkURLs: [URL]
     let start: CMTime
     let end: CMTime
+    /// The same as `chunkURLs`, in the books.
+    let chunks: [ChunkLedger.Chunk]
+    /// How many of them are from the recording this one goes on with.
+    let earlierCount: Int
     private let onRelease: @Sendable () -> Void
     private let lock = NSLock()
     private var isReleased = false
 
     init(chunkURLs: [URL], start: CMTime, end: CMTime,
+         chunks: [ChunkLedger.Chunk] = [], earlierCount: Int = 0,
          onRelease: @escaping @Sendable () -> Void = {}) {
         self.chunkURLs = chunkURLs
         self.start = start
         self.end = end
+        self.chunks = chunks
+        self.earlierCount = earlierCount
         self.onRelease = onRelease
     }
 
     var duration: TimeInterval { CMTimeSubtract(end, start).seconds }
+
+    /// Without what is from the recording this one goes on with. Releasing it
+    /// releases all.
+    var newPart: Clip {
+        guard earlierCount > 0, earlierCount < chunks.count else { return self }
+        return Clip(chunkURLs: Array(chunkURLs[earlierCount...]), start: chunks[earlierCount].start,
+                    end: end, chunks: Array(chunks[earlierCount...])) { [self] in release() }
+    }
 
     /// The movie exists; the footage may go. Only the first call counts.
     func release() {
@@ -28,6 +43,19 @@ final class Clip: @unchecked Sendable {
         }
         if first { onRelease() }
     }
+}
+
+/// What a new ring recording needs of the one it goes on with.
+struct EarlierFootage {
+    var directory: URL
+    /// Ends where a sound packet ends.
+    var chunks: [ChunkLedger.Chunk]
+    /// As in the file, see `ChunkFile.Contents.formatData`.
+    var formats: [FootageTrack: Data]
+    /// The last packets, which lead in the first new chunk.
+    var recentAudio: [EncodedSample]
+
+    var end: CMTime { chunks.last?.end ?? .zero }
 }
 
 /// Encodes a recording into chunks and cuts clips out of it while it runs.
@@ -51,7 +79,10 @@ final class FootageRecorder: EncodedSampleSink, @unchecked Sendable {
     private static let audioPadding = CMTime(value: 1, timescale: 1)
     /// Packets repeated ahead of a chunk's start: AAC decodes a packet
     /// correctly only after its predecessor.
-    private static let audioLeadIn = CMTime(value: 3 * 1024, timescale: 48_000)
+    static let audioLeadIn = CMTime(value: 3 * 1024, timescale: 48_000)
+    /// Until this much is recorded, nothing of the earlier recording is
+    /// deleted: a start that was a slip of the hand leaves it as it was.
+    static let earlierGrace = CMTime(value: 3, timescale: 1)
 
     typealias ClipHandler = @Sendable (Clip?) -> Void
 
@@ -80,6 +111,17 @@ final class FootageRecorder: EncodedSampleSink, @unchecked Sendable {
         /// The saves this chunk completes.
         var saves: [(clip: Clip?, handler: ClipHandler)] = []
     }
+    private var earlier: EarlierFootage?
+    /// Whether clips still reach back into the earlier recording's footage.
+    private(set) var isContinuing: Bool
+    /// Where on the timeline this recording begins.
+    let start: CMTime
+    /// Told before the first of the earlier chunks is deleted.
+    private let onEarlierSpent: @Sendable () -> Void
+    private var isEarlierSpent = false
+    /// Earlier chunks that are to go once they are spent.
+    private var heldBack: [Int] = []
+
     /// Closed chunks still collecting late audio, oldest first, then the one
     /// being recorded.
     private var files: [OpenFile] = []
@@ -105,23 +147,73 @@ final class FootageRecorder: EncodedSampleSink, @unchecked Sendable {
 
     init(width: Int, height: Int, config: RecordingConfig, audio tracks: [AudioTrack],
          directory: URL, queue: DispatchQueue,
+         continuing candidate: EarlierFootage? = nil,
+         onEarlierSpent: @escaping @Sendable () -> Void = {},
          onFailure: @escaping @Sendable (Error) -> Void) throws {
         self.queue = queue
         self.directory = directory
         self.onFailure = onFailure
-        ledger = ChunkLedger(ringSeconds: config.ringSeconds)
+        self.onEarlierSpent = onEarlierSpent
         keyframeInterval = CMTime(value: CMTimeValue(max(config.keyframeSeconds, 1)), timescale: 1)
+        let (lanes, earlier) = try Self.lanes(tracks, continuing: candidate)
+        self.earlier = earlier
+        isContinuing = earlier != nil
+        start = earlier?.end ?? .zero
+        ledger = earlier.map { ChunkLedger(ringSeconds: config.ringSeconds, continuing: $0.chunks) }
+            ?? ChunkLedger(ringSeconds: config.ringSeconds)
+        recentAudio = earlier?.recentAudio ?? []
         video = try VideoLane(
             width: width, height: height, config: config, queue: queue,
             onFormat: { [unowned self] in trackReady(.video, format: $0) },
             onFrame: { [unowned self] in append($0) },
             onLostKeyframe: { [unowned self] in needsKeyframe = true })
-        for spec in tracks {
-            let lane = try AudioLane(track: spec.track, channels: spec.channels,
-                                     bitrate: spec.bitrate) { [unowned self] in append($0) }
-            audio[spec.track] = lane
-            formats[spec.track] = lane.format
+        for lane in lanes {
+            lane.onPacket = { [unowned self] in append($0) }
+            audio[lane.track] = lane
+            formats[lane.track] = lane.format
         }
+    }
+
+    /// The sound of both recordings ends up on one track, which has one format.
+    /// Without the earlier footage if that is not possible.
+    private static func lanes(_ tracks: [AudioTrack], continuing earlier: EarlierFootage?)
+        throws -> ([AudioLane], EarlierFootage?) {
+        if let earlier {
+            let lanes = tracks.compactMap {
+                try? AudioLane(track: $0.track, channels: $0.channels, bitrate: $0.bitrate,
+                               startingAt: earlier.end)
+            }
+            let formats = Dictionary(uniqueKeysWithValues: lanes.map {
+                ($0.track, (try? ChunkFile.encode($0.format)) ?? Data())
+            })
+            if lanes.count == tracks.count,
+               formats == earlier.formats.filter({ $0.key != .video }) { return (lanes, earlier) }
+            Log.engine.notice("sound differs from the last recording's: starting afresh")
+        }
+        return (try tracks.map {
+            try AudioLane(track: $0.track, channels: $0.channels, bitrate: $0.bitrate)
+        }, nil)
+    }
+
+    /// From now on this is a recording of its own.
+    func forgetEarlier() {
+        guard isContinuing, let last = earlier?.chunks.last?.id else { return }
+        isContinuing = false
+        spendEarlier()
+        delete(ledger.forget(upTo: last))
+    }
+
+    private func spendEarlier() {
+        guard earlier != nil, !isEarlierSpent else { return }
+        isEarlierSpent = true
+        onEarlierSpent()
+        delete(heldBack)
+        heldBack = []
+    }
+
+    private func url(of id: Int) -> URL {
+        let isEarlier = earlier?.chunks.last.map { id <= $0.id } ?? false
+        return ChunkFile.url(in: isEarlier ? earlier!.directory : directory, id: id)
     }
 
     // MARK: - Input
@@ -152,7 +244,12 @@ final class FootageRecorder: EncodedSampleSink, @unchecked Sendable {
             }
             guard try video.encode(pixels, at: time, keyframe: needsKeyframe) else { return false }
             needsKeyframe = false
+            let isFirst = lastFrameTime == nil
             lastFrameTime = time
+            // Only now does the picture's format show, and with it whether this
+            // can go on with the earlier recording. No clip may be cut before.
+            if isFirst, isContinuing { video.flush() }
+            if CMTimeSubtract(time, start) >= Self.earlierGrace { spendEarlier() }
             if let error = video.error { throw error }
             // A source that has gone quiet gets its silence bit by bit, not
             // all at once when it comes back.
@@ -237,6 +334,12 @@ final class FootageRecorder: EncodedSampleSink, @unchecked Sendable {
     /// covered: the rest of a normal recording, or the last stretch of a ring.
     /// Whatever broke before or breaks here, footage on disk becomes a clip.
     func finish(at time: CMTime) -> Clip? {
+        // The next recording may go on with a ring, so its sound has to be
+        // complete to the last packet.
+        if ledger.ringLength != nil, let last = lastFrameTime {
+            pad(to: AudioLane.packetEnd(
+                notBefore: CMTimeAdd(max(time, last), CMTime(value: 1, timescale: 30))))
+        }
         for lane in audio.values {
             do {
                 try lane.finish()
@@ -323,11 +426,14 @@ final class FootageRecorder: EncodedSampleSink, @unchecked Sendable {
     }
 
     private func makeClip() -> Clip? {
+        // The earlier recording alone has been saved long ago.
+        let earlierLast = earlier?.chunks.last?.id ?? -1
+        guard let newest = ledger.chunks.last, newest.id > earlierLast else { return nil }
         let chunks = ledger.takeClip()
         guard let first = chunks.first, let end = chunks.last?.end else { return nil }
         let ids = chunks.map(\.id)
-        return Clip(chunkURLs: ids.map { ChunkFile.url(in: directory, id: $0) },
-                    start: first.start, end: end) { [self] in
+        return Clip(chunkURLs: ids.map(url), start: first.start, end: end, chunks: chunks,
+                    earlierCount: ids.count { $0 <= earlierLast }) { [self] in
             queue.async { self.delete(self.ledger.release(ids)) }
         }
     }
@@ -355,7 +461,11 @@ final class FootageRecorder: EncodedSampleSink, @unchecked Sendable {
 
     private func delete(_ ids: [Int]) {
         for id in ids {
-            try? FileManager.default.removeItem(at: ChunkFile.url(in: directory, id: id))
+            if !isEarlierSpent, let last = earlier?.chunks.last, id <= last.id {
+                heldBack.append(id)
+            } else {
+                try? FileManager.default.removeItem(at: url(of: id))
+            }
         }
     }
 
@@ -377,6 +487,11 @@ final class FootageRecorder: EncodedSampleSink, @unchecked Sendable {
 
     func trackReady(_ track: FootageTrack, format: CMFormatDescription) {
         formats[track] = format
+        if track == .video, isContinuing,
+           (try? ChunkFile.encode(format)) != earlier?.formats[.video] {
+            Log.engine.notice("picture differs from the last recording's: starting afresh")
+            forgetEarlier()
+        }
         guard !failed, let file = files.last else { return }
         do {
             ledger.addBytes(Int64(try file.writer.write(format: format, for: track)), to: file.id)

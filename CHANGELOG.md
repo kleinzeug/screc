@@ -9,7 +9,10 @@ All notable changes to screc. Versions follow [semantic versioning](https://semv
 - **Keep only the last…**: a recording can run for as long as you like and keep
   only its last 30 seconds to 120 minutes on disk. Settings shows how much
   space that takes, the menu-bar item how full the buffer is
-  ("3:12 / 5:00").
+  ("3:12 / 5:00"). Stop and start again with the same settings, mode and size,
+  and the new recording goes on with the last one: the buffer is already
+  filled, and the file is replaced by the last stretch of both. Clips saved in
+  between stay. If the file was deleted, renamed or edited, a new one is begun.
 - **Save and continue**: ⌥⇧-click the menu-bar item (or ⌘⌃⇧0) to save without
   stopping. With a limit set you get the last stretch, without one everything
   since the previous save, with no gap or overlap between the parts. A short
@@ -48,6 +51,8 @@ All notable changes to screc. Versions follow [semantic versioning](https://semv
 
 ### Changed
 
+- **Recent Recordings** says what a recording is: length, what was recorded, size
+  in pixels and on disk. The file name is below, small, as in the recent settings.
 - **The privacy page** says who can see what when live streaming or AI agents are
   switched on. With both off, screc still makes no network connections.
 - Building from source needs Xcode 26.2 or later.

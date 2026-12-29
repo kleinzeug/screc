@@ -2078,12 +2078,173 @@ def test_stream(app):
     lazy.close()
 
 
+def test_ring(app):
+    """Stopping and starting goes on with the last ring recording of the same kind."""
+    def parked():
+        return [d for d in os.listdir(buffer) if os.path.exists(os.path.join(buffer, d, "parked.json"))] \
+            if os.path.isdir(buffer) else []
+
+    def settle():
+        # What the tests before have parked. The folder belongs to the test build.
+        assert f"/{BUNDLE_ID}/" in buffer, buffer
+        shutil.rmtree(buffer, ignore_errors=True)
+
+    def run(seconds, save=False):
+        cursor = claude.cursor()
+        record(claude)
+        begun = claude.ok("get_status")["status"].get("ring_buffer", {}).get("filled_s", 0)
+        clip = None
+        time.sleep(seconds)
+        if save:
+            debug("user-save")
+            clip = wait_for(claude, cursor, "clip.saved")[0]["file"]
+        stop(claude)
+        return wait_for(claude, cursor, "recording.finished")[0], begun, clip
+
+    def decodes(name, file):
+        # In the file's own time base: rounded to whole frames, two that are closer would clash.
+        result = subprocess.run(["ffmpeg", "-v", "error", "-i", file["path"], "-fps_mode", "passthrough",
+                                 "-enc_time_base:v", "1:90000", "-f", "null", "-"],
+                                capture_output=True, text=True)
+        check(f"decodes cleanly: {name}", result.returncode == 0 and not result.stderr, result.stderr[:300])
+        packets = json.loads(subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "packet=pts,dts",
+             "-of", "json", file["path"]], capture_output=True, text=True).stdout)["packets"]
+        times = [(int(p["dts"]), int(p["pts"])) for p in packets]
+        check(f"times rise: {name}", all(a[0] < b[0] for a, b in zip(times, times[1:]))
+              and len({pts for _, pts in times}) == len(times) and all(dts <= pts for dts, pts in times))
+
+    def near(value, wanted, tolerance=1.0):
+        return abs(value - wanted) <= tolerance
+
+    app.launch()
+    claude = Client()
+    settings = {"preset": "small mp4", "ring_buffer_s": 30}
+    claude.ok("change_settings", {**settings, "ring_buffer_s": 0})
+    file = run(3.5)[0]["file"]
+    folder = os.path.dirname(file["path"])
+    buffer = os.path.join(folder, ".screc-buffer")
+    settle()
+    run(3.5)
+    check("without a ring nothing stays", parked() == [], parked())
+
+    claude.ok("change_settings", settings)
+    first, begun, _ = run(4)
+    one = first["file"]
+    check("the first ring recording starts empty", begun < 1.5 and near(one["duration_s"], 4), (begun, one))
+    check("its footage stays", len(parked()) == 1)
+    again, begun, clip = run(4, save=True)
+    two = again["file"]
+    check("the next one starts with it", begun >= one["duration_s"] - 0.2, (begun, one))
+    check("and takes its place", two["path"] == one["path"] and two["file_id"] != one["file_id"]
+          and again["recording_id"] != first["recording_id"], (one, two))
+    check("with both in it", near(two["duration_s"], one["duration_s"] + 4, 1.5), (one, two))
+    check("a clip saved meanwhile is a file of its own",
+          clip["path"] != two["path"] and os.path.exists(clip["path"]), clip)
+    files = claude.ok("list_recordings", {"limit": 50})["files"]
+    check("listed once, on top", files[0]["file_id"] == two["file_id"]
+          and [f["path"] for f in files].count(two["path"]) == 1, files[:3])
+    probe(two, "two recordings in one", "h264")
+    decodes("two recordings in one", two)
+    decodes("the clip", clip)
+    menu = item()["menu"]
+    row = menu.index("Recent Recordings") + 1
+    top, _, name = menu[row].partition("\n")
+    check("the menu says what it is, and the name below", name == two["name"] and "Display" in top
+          and "last 30 s" in top and "×" in top, menu[row])
+    check("all rows have two lines", all("\n" in title for title in menu[row:row + 4]), menu[row:row + 4])
+    until(lambda: claude.ok("get_status")["status"]["state"] == "idle", "the end")
+
+    app.quit()
+    app.launch()
+    claude = Client()
+    three = run(3.5)[0]["file"]
+    check("goes on after a relaunch", three["path"] == one["path"]
+          and three["duration_s"] > two["duration_s"] + 2.5, (two, three))
+    before = hashlib.sha256(open(three["path"], "rb").read()).digest()
+    short = run(0.7)[0]
+    check("a slip of the hand leaves it alone", short["outcome"] == "discarded" and len(parked()) == 1
+          and hashlib.sha256(open(three["path"], "rb").read()).digest() == before, short)
+
+    before = hashlib.sha256(open(three["path"], "rb").read()).digest()
+    cursor = claude.cursor()
+    started = claude.ok("start_recording", {"mode": "display"})
+    until(lambda: state(claude) == "recording", "the agent's recording")
+    begun = claude.ok("get_status")["status"]["ring_buffer"]["filled_s"]
+    time.sleep(3.5)
+    claude.ok("control_recording", {"action": "stop", "recording_id": started["recording_id"]})
+    theirs = wait_for(claude, cursor, "recording.finished")[0]["file"]
+    until(lambda: state(claude) == "idle", "the end")
+    check("an agent's recording leaves the user's alone", begun < 1.5 and theirs["path"] != three["path"]
+          and hashlib.sha256(open(three["path"], "rb").read()).digest() == before, (begun, theirs))
+    kept = [d for d in parked() if theirs["name"] in
+                     open(os.path.join(buffer, d, "parked.json")).read().replace("\\/", "/")]
+    check("and could be gone on with itself", len(kept) == 1 and len(parked()) == 2, parked())
+    os.remove(theirs["path"])
+
+    claude.ok("change_settings", {**settings, "fps": 24})
+    other = run(3.5)[0]["file"]
+    check("other settings make another file", other["path"] != one["path"] and near(other["duration_s"], 3.5)
+          and len(parked()) == 2, other)
+    claude.ok("change_settings", settings)
+    four = run(3.5)[0]["file"]
+    check("the most recent one of a kind counts", four["path"] == one["path"]
+          and four["duration_s"] > three["duration_s"] + 2.5, (three, four))
+
+    before = hashlib.sha256(open(four["path"], "rb").read()).digest()
+    names = set(os.listdir(folder))
+    record(claude)
+    time.sleep(6)
+    os.kill(app.pids()[0], signal.SIGKILL)
+    until(lambda: not app.pids(), "the app to be gone")
+    app.launch()
+    claude = Client()
+    until(lambda: set(os.listdir(folder)) - names, "the recovered file")
+    time.sleep(1)
+    new = set(os.listdir(folder)) - names
+    check("a crash: the new part is recovered, the old file untouched", len(new) == 1
+          and hashlib.sha256(open(four["path"], "rb").read()).digest() == before, new)
+    row = item()["menu"]
+    check("and marked", "recovered" in row[row.index("Recent Recordings") + 1], row)
+
+    five = run(3.5)[0]["file"]
+    os.remove(five["path"])
+    item()  # Looks at the files, like opening the menu.
+    left = [json.load(open(os.path.join(buffer, d, "parked.json")))["file"]["path"] for d in parked()]
+    check("a deleted file takes its footage with it", five["path"] not in left, left)
+    six = run(3.5)[0]["file"]
+    check("and the next one starts empty", near(six["duration_s"], 3.5), six)
+    cursor = claude.cursor()
+    record(claude)
+    time.sleep(1.5)
+    os.remove(six["path"])
+    item()
+    time.sleep(2.5)
+    stop(claude)
+    seven = wait_for(claude, cursor, "recording.finished")[0]["file"]
+    check("deleted while it goes on: gone from the new one, too", near(seven["duration_s"], 4), seven)
+    os.rename(seven["path"], seven["path"][:-4] + "-kept.mp4")
+    eight = run(3.5)[0]["file"]
+    check("a renamed file is left alone", near(eight["duration_s"], 3.5)
+          and os.path.exists(seven["path"][:-4] + "-kept.mp4"), eight)
+
+    claude.ok("change_settings", {"preset": "GIF Small", "ring_buffer_s": 30})
+    gif = run(3.5)[0]["file"]
+    more = run(3.5)[0]["file"]
+    check("GIFs grow, too", gif["format"] == "gif" and more["path"] == gif["path"]
+          and more["duration_s"] > gif["duration_s"] + 2.5, (gif, more))
+    check("no more than three kinds stay", len(parked()) <= 3, parked())
+    claude.ok("change_settings", {"preset": "small mp4", "ring_buffer_s": 0})
+    app.quit()
+    settle()
+
+
 TESTS = {"off": test_off, "access": test_access, "protocol": test_protocol,
          "switching": test_switching, "reading": test_reading, "waiting": test_waiting,
          "control": test_control, "targets": test_targets, "downloads": test_downloads,
          "cards": test_cards, "setup": test_setup, "frames": test_frames, "item": test_item,
          "live": test_live, "stream": test_stream, "disconnect": test_disconnect,
-         "foreign": test_foreign}
+         "foreign": test_foreign, "ring": test_ring}
 
 
 def main():

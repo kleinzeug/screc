@@ -255,7 +255,7 @@ All input schemas. `get_status` and `list_targets` take an empty object.
   "fps":{"type":"integer","minimum":5,"maximum":60},
   "video_kbps":{"type":"integer","minimum":100,"maximum":50000},
   "ring_buffer_s":{"type":"integer","minimum":0,"maximum":7200,
-    "description":"Keep only the last seconds. 0 turns the ring buffer off, otherwise at least 10."}}}}
+    "description":"Keep only the last seconds. 0 turns the ring buffer off, otherwise at least 10. A recording of the same mode, size and settings goes on with the last one and replaces its file."}}}}
 
 {"name":"list_recordings","inputSchema":{"type":"object","additionalProperties":false,"properties":{
   "limit":{"type":"integer","minimum":1,"maximum":50,"default":10},

@@ -34,6 +34,15 @@ struct ChunkLedger {
             ? CMTime(value: CMTimeValue(ringSeconds), timescale: 1) : nil
     }
 
+    /// Goes on where an earlier ring recording ended: its chunks are there from
+    /// the start, and are evicted like all others.
+    init(ringSeconds: Int, continuing earlier: [Chunk]) {
+        self.init(ringSeconds: ringSeconds)
+        chunks = earlier
+        nextID = (earlier.last?.id ?? -1) + 1
+        closedEnd = earlier.last?.end
+    }
+
     var openChunk: Chunk? { chunks.last.flatMap { $0.end == nil ? $0 : nil } }
     var bytes: Int64 { chunks.reduce(0) { $0 + $1.bytes } }
 
@@ -62,6 +71,13 @@ struct ChunkLedger {
                 chunks[index].wanted = false
             }
         }
+        return sweep()
+    }
+
+    /// No save after this one gets the chunks up to `id`. Returns the chunks
+    /// whose files can be deleted.
+    mutating func forget(upTo id: Int) -> [Int] {
+        for index in chunks.indices where chunks[index].id <= id { chunks[index].wanted = false }
         return sweep()
     }
 
