@@ -99,8 +99,13 @@ final class RTCPeer: @unchecked Sendable {
     /// With the addresses known so far.
     var offer: String? { peer.flatMap { peer in Self.string { srtc_peer_copy_offer(peer, $0, $1) } } }
 
-    /// How the two ends reach each other, once connected.
-    var route: String? { peer.flatMap { peer in Self.string { srtc_peer_copy_route(peer, $0, $1) } } }
+    /// How the two ends reach each other, once connected: "host", "srflx", "prflx" or "relay" for
+    /// the Mac and for the viewer, and the viewer's address. That must not be logged.
+    private var path: [Substring] {
+        peer.flatMap { peer in Self.string { srtc_peer_copy_route(peer, $0, $1) } }?.split(separator: " ") ?? []
+    }
+    var route: String? { path.count < 2 ? nil : path.prefix(2).joined(separator: " ") }
+    var viewerAddress: String? { path.count < 3 ? nil : String(path[2]) }
 
     func accept(answer: String) -> Bool {
         peer.map { srtc_peer_set_answer($0, Self.withoutNames(answer)) } ?? false

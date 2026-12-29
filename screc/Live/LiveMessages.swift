@@ -194,7 +194,8 @@ enum ViewerNotice: Equatable, Sendable {
     case name(String)
     /// Sent every second. The page decides what counts as congestion, because it can
     /// be improved later while apps already sold cannot.
-    case stats(isCongested: Bool)
+    /// `delay`: from the Mac's screen to theirs, in seconds; `loss`: 0…1. Only to be shown.
+    case stats(isCongested: Bool, delay: Double? = nil, loss: Double? = nil)
     /// The page is being closed.
     case bye
 
@@ -205,13 +206,18 @@ enum ViewerNotice: Equatable, Sendable {
             let t: String
             let name: String?
             let congested: Bool?
+            let delay: Double?
+            let loss: Double?
         }
         guard json.utf8.count <= Self.maxLength,
               let fields = try? JSONDecoder().decode(Fields.self, from: Data(json.utf8))
         else { return nil }
         switch fields.t {
         case "name": self = .name(VisitorName.cleaned(fields.name ?? ""))
-        case "stats": self = .stats(isCongested: fields.congested ?? false)
+        case "stats": self = .stats(
+            isCongested: fields.congested ?? false,
+            delay: fields.delay.flatMap { (0...600_000).contains($0) ? $0 / 1000 : nil },
+            loss: fields.loss.flatMap { (0...1).contains($0) ? $0 : nil })
         case "bye": self = .bye
         default: return nil
         }

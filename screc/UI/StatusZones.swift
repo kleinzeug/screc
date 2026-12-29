@@ -7,40 +7,41 @@ import AppKit
 /// numbers and the stop icon stay where they are on screen.
 struct StatusZones: Equatable {
     enum Zone: CaseIterable {
-        /// Who watches the live stream, who waits to be let in and who is at the door. There
-        /// as long as there is a stream, also without anybody.
-        case viewers
-        /// Copies the live link.
-        case link
+        /// The broadcast: who watches, who waits to be let in and who is at the door. There as
+        /// long as broadcasting is on, also without anybody. Opens a menu.
+        case broadcast
         /// Agents that watch, or have a question.
         case agent
         /// Everything else. Stops, pauses with ⌥ and saves with ⌥⇧.
         case main
     }
 
-    enum Link: Equatable { case ready, copied, unreachable }
+    enum Broadcast: Equatable { case ready, copied, unreachable, paused }
     enum Agent: Equatable { case watching, question }
 
     var viewers = 0
     var waiting = 0
     /// Not asked yet.
     var atDoor = 0
-    var link: Link?
+    var broadcast: Broadcast?
     var agent: Agent?
 
-    /// From left to right, without gaps. Widths do not depend on the numbers.
+    /// From left to right, without gaps.
     var strip: [(zone: Zone, width: CGFloat)] {
         var strip: [(Zone, CGFloat)] = []
-        if link != nil {
-            strip.append((.viewers, Self.symbolWidth + (viewers > 0 ? Self.countWidth : 0)
+        if broadcast != nil {
+            strip.append((.broadcast, (viewers > 1 ? Self.countWidth : 0) + Self.broadcastWidth
                 + (waiting + atDoor > 0 ? Self.badgeWidth : 0)))
-            strip.append((.link, Self.symbolWidth))
         }
         if agent != nil { strip.append((.agent, Self.symbolWidth)) }
         return strip
     }
 
-    var width: CGFloat { strip.reduce(0) { $0 + $1.width } }
+    /// With the line that sets it off from the recording's numbers.
+    var width: CGFloat {
+        let width = strip.reduce(0) { $0 + $1.width }
+        return width > 0 ? width + Self.lineWidth : 0
+    }
 
     /// `start` is where the strip begins. What lies left of it belongs to the
     /// first zone, everything right of the strip to the main one.
@@ -86,6 +87,8 @@ struct StatusZones: Equatable {
     // MARK: Looks
 
     private static let symbolWidth: CGFloat = 22
+    private static let broadcastWidth: CGFloat = 26
+    private static let lineWidth: CGFloat = 9
     /// Two digits.
     private static let countWidth: CGFloat = 13
     private static let badgeWidth: CGFloat = 19
@@ -111,25 +114,45 @@ struct StatusZones: Equatable {
             for (zone, width) in zones.strip {
                 let rect = NSRect(x: x, y: 0, width: width, height: Self.height)
                 switch zone {
-                case .viewers: zones.drawViewers(in: rect)
-                case .link: zones.drawLink(in: rect)
+                case .broadcast: zones.drawBroadcast(in: rect)
                 case .agent: zones.drawAgent(in: rect)
                 case .main: break
                 }
                 x += width
             }
+            NSColor.labelColor.withAlphaComponent(0.35).setFill()
+            NSRect(x: x + 3, y: 3, width: 1, height: Self.height - 6).fill()
             return true
         }
     }
 
-    private func drawViewers(in rect: NSRect) {
+    /// The number of viewers, people in front of the waves, and who wants to be let in.
+    private func drawBroadcast(in rect: NSRect) {
         var x = rect.minX
-        Self.draw("person.2", in: NSRect(x: x, y: 0, width: Self.symbolWidth, height: rect.height))
-        x += Self.symbolWidth
-        if viewers > 0 {
+        if viewers > 1 {
             Self.draw(Self.number(viewers), size: 10, color: .labelColor,
                       in: NSRect(x: x, y: 0, width: Self.countWidth, height: rect.height))
             x += Self.countWidth
+        }
+        let place = NSRect(x: x, y: 0, width: Self.broadcastWidth, height: rect.height)
+        x += Self.broadcastWidth
+        let isDim = broadcast == .unreachable || broadcast == .paused
+        let color = NSColor.labelColor.withAlphaComponent(isDim ? 0.4 : 1)
+        if broadcast == .copied {
+            Self.draw("checkmark", in: place)
+        } else {
+            Self.draw("dot.radiowaves.left.and.right", in: place, color: color, size: 13)
+            if viewers > 0 {
+                let people = viewers > 1 ? "person.2.fill" : "person.fill"
+                let front = place.offsetBy(dx: 0, dy: -2.5)
+                // A gap around them, or they would melt into the waves.
+                NSGraphicsContext.current?.compositingOperation = .destinationOut
+                for (dx, dy) in [(-1.3, 0), (1.3, 0), (0, 1.3), (0, -1.3), (-1, 1), (1, 1)] as [(CGFloat, CGFloat)] {
+                    Self.draw(people, in: front.offsetBy(dx: dx, dy: dy), color: .black, size: 10.5, operation: .destinationOut)
+                }
+                NSGraphicsContext.current?.compositingOperation = .sourceOver
+                Self.draw(people, in: front, color: color, size: 10.5)
+            }
         }
         if waiting + atDoor > 0 {
             let badge = NSRect(x: x + 1.5, y: 1.5, width: 15, height: 15)
@@ -140,26 +163,20 @@ struct StatusZones: Equatable {
         }
     }
 
-    private func drawLink(in rect: NSRect) {
-        switch link {
-        case .copied: Self.draw("checkmark", in: rect)
-        case .unreachable: Self.draw("link", in: rect, color: .labelColor.withAlphaComponent(0.4))
-        case .ready, nil: Self.draw("link", in: rect)
-        }
-    }
-
     private func drawAgent(in rect: NSRect) {
         Self.draw(agent == .question ? "questionmark.bubble" : "sparkles", in: rect)
     }
 
-    private static func draw(_ symbol: String, in rect: NSRect, color: NSColor = .labelColor) {
-        let configuration = NSImage.SymbolConfiguration(pointSize: 12, weight: .medium)
+    private static func draw(_ symbol: String, in rect: NSRect, color: NSColor = .labelColor,
+                             size: CGFloat = 12, operation: NSCompositingOperation = .sourceOver) {
+        let configuration = NSImage.SymbolConfiguration(pointSize: size, weight: .medium)
             .applying(.init(paletteColors: [color]))
         guard let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
             .withSymbolConfiguration(configuration) else { return }
         image.draw(in: NSRect(x: rect.midX - image.size.width / 2,
                               y: rect.midY - image.size.height / 2,
-                              width: image.size.width, height: image.size.height))
+                              width: image.size.width, height: image.size.height),
+                   from: .zero, operation: operation, fraction: 1)
     }
 
     private static func draw(_ text: String, size: CGFloat, color: NSColor, in rect: NSRect) {

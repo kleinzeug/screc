@@ -49,6 +49,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         didSet {
             liveItem = live.map(LiveItem.init)
             liveItem?.onChange = { [weak self] in self?.updateAppearance() }
+            liveItem?.openSettings = { [weak self] in self?.windowManager.showSettings(tab: .broadcast) }
             updateAppearance()
         }
     }
@@ -138,7 +139,6 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             describeZones(look, on: button)
             // After the layout: their zones may have moved.
             agentPopover?.refresh()
-            liveItem?.refreshPopover(at: place(of: .viewers))
         }
         if look.phase != .recording {
             closePopovers()
@@ -224,7 +224,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
                    window.windowNumber)
         // Whatever the click does; a second one on the zone only closes it.
         wasOpen = agentPopover?.wasShown(at: event) == true ? .agent
-            : liveItem?.wasPopoverShown(at: event) == true ? .viewers : nil
+            : nil
         closePopovers()
     }
 
@@ -260,9 +260,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         return zones.strip.contains { $0.zone == pressed.zone } ? pressed.zone : nil
     }
 
-    /// `isSecondary`: a right click, or the menu action of assistive tools.
-    private func perform(_ zone: StatusZones.Zone, modifiers: NSEvent.ModifierFlags = [],
-                         isSecondary: Bool = false) {
+    private func perform(_ zone: StatusZones.Zone, modifiers: NSEvent.ModifierFlags = []) {
         let wasOpen = wasOpen
         self.wasOpen = nil
         switch zone {
@@ -276,31 +274,28 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             guard wasOpen != .agent, let rect = place(of: .agent) else { return closePopovers() }
             closePopovers()
             statusItem.button.map { agentPopover?.show(at: rect, of: $0) }
-        case .link where !isSecondary:
-            liveItem?.copyRecordingLink()
-        case .viewers, .link:
-            guard wasOpen != .viewers, let rect = place(of: zone) else { return closePopovers() }
+        case .broadcast:
+            guard let rect = place(of: .broadcast), let window = statusItem.button?.window else { return }
             closePopovers()
-            statusItem.button.map { liveItem?.showPopover(at: rect, of: $0) }
+            liveItem?.openMenu(at: NSPoint(x: window.frame.minX + rect.minX, y: window.frame.minY - 4))
         }
     }
 
     private func label(of zone: StatusZones.Zone, _ look: Look) -> String {
         switch zone {
-        case .viewers:
-            var parts = [look.zones.viewers > 0 ? "\(look.zones.viewers) watching live" : "Nobody is watching live"]
+        case .broadcast:
+            var parts = [look.zones.viewers > 0 ? "\(look.zones.viewers) watching the broadcast" : "Broadcast, nobody is watching"]
             if look.zones.waiting > 0 {
                 parts.append("\(look.zones.waiting) waiting to be let in")
             }
             if look.zones.atDoor > 0 { parts.append("\(look.zones.atDoor) at the door") }
-            return parts.joined(separator: ", ")
-        case .link:
-            return switch look.zones.link {
-            case .copied: "Live streaming link copied"
-            case .unreachable:
-                "Copy live streaming link, nobody can join: no relay can be reached, check the internet connection"
-            case .ready, nil: "Copy live streaming link"
+            switch look.zones.broadcast {
+            case .copied: parts = ["Link copied"]
+            case .paused: parts.append("paused")
+            case .unreachable: parts.append("nobody can join: no relay can be reached, check the internet connection")
+            case .ready, nil: break
             }
+            return parts.joined(separator: ", ")
         case .agent:
             var parts: [String] = []
             if !look.watching.isEmpty {
@@ -347,9 +342,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             end = zone == .main ? button.bounds.maxX : end + zones.strip[index].width
             defer { x = end }
             var menu: (@MainActor () -> Void)?
-            if zone == .link || zone == .viewers {
-                menu = { [weak self] in self?.perform(zone, isSecondary: true) }
-            }
+            if zone == .broadcast { menu = { [weak self] in self?.perform(zone) } }
             return StatusZoneElement(
                 label: description.labels[index],
                 help: zone == .main ? "Stops the recording" : "",
@@ -371,7 +364,6 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             return Self.recordingToolTip
         }
         return "screc — " + labels[index]
-            + (zone == .link ? ". Right-click for viewers and more." : "")
     }
 
     /// Nil if it is not shown.
@@ -389,12 +381,10 @@ final class StatusItemController: NSObject, NSMenuDelegate {
 
     private func closePopovers() {
         agentPopover?.close()
-        liveItem?.closePopover()
+        liveItem?.closeMenu()
     }
 
     @objc private func answerAgents() { agents?.focusQuestions() }
-    @objc private func copyPermanentLink() { liveItem?.copyPermanentLink() }
-    @objc private func copyRecordingLink() { liveItem?.copyRecordingLink() }
 
     private var modeDescription: String {
         switch state.defaultMode {
@@ -568,8 +558,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         if state.phase == .recording {
             if let zone = clickedZone() {
                 let event = NSApp.currentEvent
-                perform(zone, modifiers: event?.modifierFlags ?? [],
-                        isSecondary: event?.type == .rightMouseUp)
+                perform(zone, modifiers: event?.modifierFlags ?? [])
             }
             return
         }
@@ -651,12 +640,6 @@ final class StatusItemController: NSObject, NSMenuDelegate {
                 : "Save and Continue", action: #selector(saveFromMenu))
             save.setShortcut(for: .saveAndContinue)
             menu.addItem(save)
-            if live?.isEnabled == true {
-                menu.addItem(.separator())
-                menu.addItem(item("Copy Live Streaming Link", action: #selector(copyPermanentLink)))
-                menu.addItem(item("Copy Link for This Recording",
-                                  action: #selector(copyRecordingLink)))
-            }
             if let error = state.lastSaveError {
                 let row = item("Last save failed: \(error)", action: nil)
                 row.isEnabled = false
@@ -676,12 +659,6 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             // reuses what the mode last recorded. The checkmark marks the
             // mode the primary click and the status item repeat.
             addModeItems(to: menu)
-            if live?.isEnabled == true {
-                menu.addItem(.separator())
-                let link = item("Copy Live Streaming Link", action: #selector(copyPermanentLink))
-                link.toolTip = "The permanent link. Whoever opens it before a recording waits for it."
-                menu.addItem(link)
-            }
         }
 
         addRecordings(to: menu)

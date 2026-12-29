@@ -26,6 +26,21 @@ struct LiveStatus: Equatable, Sendable {
         let since: TimeInterval
         let tier: LiveRateController<LiveProtocol.PeerID>.Tier
         var account: LiveAccount?
+        /// Counts those who have come during this recording, for whoever has no name.
+        var number = 0
+        /// Sees a pause screen, because of the user or because everybody does.
+        var isPaused = false
+        /// Only this one, by the user.
+        var isHeld = false
+        /// Picture and sound sent so far, and bits per second of late.
+        var bytes = 0
+        var bitrate = 0
+        var address: String?
+        /// Through a TURN server.
+        var isRelayed = false
+        /// As their page says.
+        var delay: Double?
+        var loss: Double?
     }
     /// How many are at the door: the page is open, and they have not said who they are.
     var knocking = 0
@@ -39,6 +54,8 @@ struct LiveStatus: Equatable, Sendable {
     var isEncoding = false
     /// Bits per second the encoder is aiming for.
     var bitrate = 0
+    /// Nobody gets anything, although the recording goes on.
+    var isPaused = false
 }
 
 /// Everything live streaming does during one recording: listens on the relays, lets
@@ -106,7 +123,12 @@ final class LiveSession: @unchecked Sendable {
     /// Through which relay they were heard last.
     private var lastRelay: [LiveProtocol.Visitor: Int] = [:]
     private var bitrate: Int
+    /// The recording.
     private var isPaused = false
+    /// The broadcast, for everybody or for some.
+    private var isHeld = false
+    private var held: Set<LiveProtocol.Visitor> = []
+    private var numbers: [LiveProtocol.Visitor: Int] = [:]
     private var isEnded = false
     private var relays = 0
     private var ticker: DispatchSourceTimer?
@@ -132,6 +154,17 @@ final class LiveSession: @unchecked Sendable {
         var isToldSlow = false
         /// Video sent in the last moments, for the rate controller.
         var sent: [(time: Double, bytes: Int)] = []
+        /// What the page was told last.
+        var isToldPaused = false
+        var hasChannel = false
+        var bytes = 0
+        /// `bytes` when the bitrate was last looked at.
+        var counted: (bytes: Int, time: Double) = (0, 0)
+        var bitrate = 0
+        var address: String?
+        var isRelayed = false
+        var delay: Double?
+        var loss: Double?
 
         init(_ connection: RTCPeer, _ visitor: LiveProtocol.Visitor) {
             self.connection = connection
@@ -197,6 +230,37 @@ final class LiveSession: @unchecked Sendable {
             let effects = $0.rules.stopSharing()
             $0.keys = [:]
             return effects
+        }
+    }
+
+    /// Everybody has to go. Returns the new link for this recording.
+    func reset() -> String? {
+        queue.sync {
+            guard !isEnded else { return }
+            run(rules.reset())
+            held = []
+            keys[.recording] = nil
+            // After Stop Sharing the permanent one stays closed.
+            if keys[.permanent] == nil { isHeld = false }
+        }
+        return recordingLink()
+    }
+
+    /// The pause screen for everybody, while the recording goes on.
+    func setPaused(_ isPaused: Bool) {
+        perform {
+            $0.isHeld = isPaused
+            $0.applyPauses()
+            return []
+        }
+    }
+
+    /// For one viewer, whichever connection they have.
+    func setPaused(_ isPaused: Bool, for visitor: LiveProtocol.Visitor) {
+        perform {
+            if isPaused { $0.held.insert(visitor) } else { $0.held.remove(visitor) }
+            $0.applyPauses()
+            return []
         }
     }
 
@@ -290,19 +354,31 @@ final class LiveSession: @unchecked Sendable {
             viewer.connectedSince.map {
                 .init(peer: viewer.peer, visitor: viewer.visitor, name: viewer.name,
                       code: code(of: viewer.visitor), since: $0,
-                      tier: peers[viewer.peer]?.tier ?? .full, account: viewer.account)
+                      tier: peers[viewer.peer]?.tier ?? .full, account: viewer.account,
+                      number: number(of: viewer.visitor),
+                      isPaused: isHeld || held.contains(viewer.visitor), isHeld: held.contains(viewer.visitor),
+                      bytes: peers[viewer.peer]?.bytes ?? 0, bitrate: peers[viewer.peer]?.bitrate ?? 0,
+                      address: peers[viewer.peer]?.address, isRelayed: peers[viewer.peer]?.isRelayed ?? false,
+                      delay: peers[viewer.peer]?.delay, loss: peers[viewer.peer]?.loss)
             }
         }
         status.relays = relays
         status.openLinks = Set(keys.keys)
         status.isEncoding = media != nil
         status.bitrate = bitrate
+        status.isPaused = isHeld
         guard status != self.status else { return }
         if status.viewers.count != self.status.viewers.count {
             broadcast(.viewers(status.viewers.count))
         }
         self.status = status
         onStatus(status)
+    }
+
+    private func number(of visitor: LiveProtocol.Visitor) -> Int {
+        if let number = numbers[visitor] { return number }
+        numbers[visitor] = numbers.count + 1
+        return numbers.count
     }
 
     private func code(of visitor: LiveProtocol.Visitor) -> String {
@@ -333,7 +409,11 @@ final class LiveSession: @unchecked Sendable {
         }) || (isWatched && !isPaused && now - lastKeyframe >= Self.keyframeInterval) {
             media?.requestKeyframe()
         }
-        for (id, peer) in peers { takeName(of: peer, id) }
+        for (id, peer) in peers {
+            takeName(of: peer, id)
+            peer.bitrate = Int(Double(8 * (peer.bytes - peer.counted.bytes)) / max(now - peer.counted.time, 0.5))
+            peer.counted = (peer.bytes, now)
+        }
         run(rules.tick(at: now))
     }
 
@@ -414,13 +494,16 @@ final class LiveSession: @unchecked Sendable {
             offer(id)
         case .connected:
             run(rules.peerConnected(id, at: now))
+            peer.address = peer.connection.viewerAddress
+            peer.isRelayed = peer.connection.route?.contains("relay") == true
             Log.live.info("viewer connected (\(peer.connection.route ?? "", privacy: .public))")
             openIfShown(id)
         case .videoOpen:
             peer.hasTracks = true
             openIfShown(id)
         case .channelOpen:
-            if isPaused { peer.connection.send(HostNotice.paused.json) }
+            peer.hasChannel = true
+            tellPause(peer)
             peer.connection.send(HostNotice.viewers(status.viewers.count).json)
         case .keyframeRequest:
             peer.needsKeyframe = true
@@ -435,11 +518,14 @@ final class LiveSession: @unchecked Sendable {
         case .message(let text):
             switch ViewerNotice(json: text) {
             case .name(let name): peer.newName = name
-            case .stats(isCongested: true):
+            case .stats(let isCongested, let delay, let loss):
+                peer.delay = delay
+                peer.loss = loss
+                guard isCongested else { break }
                 rates.congested(id, at: now)
                 applyRates()
             case .bye: drop(id)
-            case .stats, nil: break
+            case nil: break
             }
         case .gone:
             drop(id)
@@ -502,6 +588,27 @@ final class LiveSession: @unchecked Sendable {
         return peer
     }
 
+    // MARK: Pausing
+
+    private func getsNothing(_ peer: Peer) -> Bool { isHeld || held.contains(peer.visitor) }
+
+    private func applyPauses() {
+        for peer in peers.values { tellPause(peer) }
+        sendStill()
+    }
+
+    /// Whether the recording is paused or the broadcast is the same to them.
+    private func tellPause(_ peer: Peer) {
+        let isPaused = isPaused || getsNothing(peer)
+        guard peer.hasChannel, isPaused != peer.isToldPaused else { return }
+        peer.isToldPaused = isPaused
+        peer.connection.send((isPaused ? HostNotice.paused : .resumed).json)
+        if !isPaused {
+            peer.needsKeyframe = true
+            media?.requestKeyframe()
+        }
+    }
+
     private func broadcast(_ notice: HostNotice) {
         for peer in peers.values { peer.connection.send(notice.json) }
     }
@@ -510,7 +617,7 @@ final class LiveSession: @unchecked Sendable {
 
     /// Once a second, and as soon as somebody new is there.
     private func sendStill() {
-        guard !shown.isEmpty, !isEnded, configuration.showsStills() else { return stopStills() }
+        guard !shown.isEmpty, !isEnded, !isHeld, configuration.showsStills() else { return stopStills() }
         if stills == nil {
             let new = LiveStills(onEnd: { [weak self] in self?.end() })
             stills = new
@@ -592,17 +699,18 @@ final class LiveSession: @unchecked Sendable {
             // Encoded a moment before the pause: nobody is to hear it any more.
             guard !isPaused else { return }
             let now = Self.uptime
-            for peer in peers.values where peer.isOpen && now - peer.openedAt >= Self.soundDelay {
+            for peer in peers.values where peer.isOpen && !getsNothing(peer) && now - peer.openedAt >= Self.soundDelay {
                 peer.connection.send(packet)
+                peer.bytes += packet.data.count
             }
         case .paused:
             isPaused = true
-            broadcast(.paused)
+            applyPauses()
         case .resumed:
             isPaused = false
             // The first picture is one anyway.
             lastKeyframe = Self.uptime
-            broadcast(.resumed)
+            applyPauses()
         case .ended:
             end()
         case .failed(let reason):
@@ -614,7 +722,7 @@ final class LiveSession: @unchecked Sendable {
     private func send(_ picture: LivePicture) {
         let now = Self.uptime
         if picture.isKeyframe { lastKeyframe = now }
-        for peer in peers.values where peer.isOpen {
+        for peer in peers.values where peer.isOpen && !getsNothing(peer) {
             if peer.needsKeyframe, !picture.isKeyframe { continue }
             switch peer.tier {
             case .full: break
@@ -629,6 +737,7 @@ final class LiveSession: @unchecked Sendable {
                 peer.needsKeyframe = false
                 peer.lastKeyframe = now
             }
+            peer.bytes += picture.data.count
             peer.sent.append((now, picture.data.count))
             peer.sent.removeAll { now - $0.time > Self.rateWindow }
         }

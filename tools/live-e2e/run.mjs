@@ -791,6 +791,43 @@ const appSuite = {
     check('reset: another link', await app.ask('permanent') !== permanent);
     await app.ask('forget');
   },
+
+  async 'broadcast: straight in, paused, reset'() {
+    const relay = await new Relay().start();
+    open.add({ close: () => relay.stop() });
+    const app = await App.launch(process.env.LIVE_APP, { liveStreamingEnabled: 'YES', liveRelays: relay.url });
+    await app.ask('record');
+    await app.until(state => state.phase === 'recording' && state.relays === 1, 8, 'no recording');
+    const link = await app.ask('link');
+    // The app's test picture is noise, of which the encoder leaves out most frames.
+    const count = page => page.evaluate("document.getElementById('video').getVideoPlaybackQuality().totalVideoFrames");
+    const shows = async page => { const before = await count(page); await sleep(2); return await count(page) - before > 4; };
+    const view = await visit(relay, link), other = await visit(relay, link);
+    check('the one-time link plays without a name or a question', await view.is('live', 15) && await shows(view) && !app.state.waiting.length);
+    check('for everybody who has it', await other.is('live', 15) && await shows(other) && app.state.viewers.length === 2);
+    const isPaused = page => page.evaluate("!document.getElementById('veil').hidden");
+    const code = (await view.evaluate("document.getElementById('d-code').textContent")).replace(' ', '');
+    await app.ask(`pause-viewer ${code}`);
+    check('one sees the pause screen, the other the recording', !!await until(() => isPaused(view), 3) && !await isPaused(other) && await shows(other));
+    await app.ask(`resume-viewer ${code}`);
+    check('and goes on', !!await until(async () => !await isPaused(view), 3) && await shows(view));
+    await app.ask('pause-broadcast');
+    check('all paused', !!await until(async () => await isPaused(view) && await isPaused(other), 3) && app.state.phase === 'recording' && !app.state.paused);
+    const late = await visit(relay, link);
+    check('whoever comes now is told so', !!await until(async () => /Paused/.test(await late.text('#title')), 15));
+    await shoot(late, 'late-paused');
+    await shoot(view, 'veil-paused');
+    await app.ask('resume-broadcast');
+    check('all go on', !!await until(async () => !await isPaused(view) && !await isPaused(other), 3) && await shows(view) && await shows(late));
+    const next = await app.ask('reset-broadcast');
+    check('reset: everybody is out', await view.is('removed', 3) && await other.is('removed', 3) && next !== link);
+    await view.reload();
+    await sleep(3);
+    check('the old link is worthless', !app.state.viewers.length);
+    const again = await visit(relay, next);
+    check('the new one works', await again.is('live', 15) && await shows(again));
+    await app.close();
+  },
 };
 
 // The real page with LiveHarness as the Mac, for what depends on both.

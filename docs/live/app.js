@@ -51,7 +51,7 @@ function show(state) {
   const mine = ++turn;
   const isWatching = (state === 'live' || state === 'reconnecting') && root.classList.contains('sharp');
   if (isWatching) { player.showState(); return; }
-  if (state === 'live') { say('Let in. The picture is about to come.'); return; }  // see `appear`
+  if (state === 'live') { awaitPicture(); return; }  // see `appear`
 
   if (root.classList.contains('sharp')) darken();
   const isAtDoor = state === 'door' || state === 'waiting';
@@ -74,6 +74,23 @@ function show(state) {
   root.classList.remove('carded');
   root.classList.remove('opened', 'opening');
   scene.close();
+}
+
+// Connected, but there is no picture yet, or none for now.
+function awaitPicture() {
+  if (session.state !== 'live' || root.classList.contains('sharp')) return;
+  const isPaused = player.isHostPaused;
+  if (isPaused) {
+    root.classList.remove('carded', 'opened', 'opening');
+    scene.close();
+  }
+  const screen = isPaused ? { title: 'Paused', text: 'You are connected. It goes on when they do.' } : screens.connecting;
+  $('title').textContent = screen.title;
+  $('text').textContent = screen.text ?? '';
+  $('hero').classList.add('busy');
+  $('hero').classList.toggle('brief', !isPaused);
+  $('action').hidden = true;
+  say(isPaused ? 'Paused by the person broadcasting.' : 'Let in. The picture is about to come.');
 }
 
 const say = text => { $('status').textContent = text; };
@@ -267,8 +284,8 @@ async function main() {
   session.onTrack = event => player.take(event);
   session.onNotice = notice => {
     switch (notice.t) {
-      case 'paused': player.isHostPaused = true; player.showState(); say('Paused by the person recording.'); break;
-      case 'resumed': player.isHostPaused = false; player.showState(); break;
+      case 'paused': player.isHostPaused = true; player.showState(); awaitPicture(); say('Paused by the person broadcasting.'); break;
+      case 'resumed': player.isHostPaused = false; player.showState(); awaitPicture(); break;
       case 'slow': player.isSlow = notice.on === true; player.showState(); break;
       case 'viewers':
         $('count').hidden = false;

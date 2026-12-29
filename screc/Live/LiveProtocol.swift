@@ -10,7 +10,8 @@ import Foundation
 /// during a later recording. So a hello alone changes nothing anybody can see. What
 /// counts is an answer to an offer, or a message that carries a proof made just now.
 ///
-/// Everybody has to ask, on both links. A visitor is first *at the door*: counted and shown
+/// Who has the link for this recording is let in without a question. With the permanent link
+/// everybody has to ask. A visitor is first *at the door*: counted and shown
 /// a blurred preview, but the user is not asked about them. Once they say who they are, they
 /// *wait*. Being let in lasts for the recording, except for accounts on the user's list.
 struct LiveProtocol: Sendable {
@@ -210,6 +211,17 @@ struct LiveProtocol: Sendable {
         return closeAll { _ in true }
     }
 
+    /// Everybody has to go, and the link of this recording is worthless; the caller makes a
+    /// new one. The permanent link stays open, but whoever comes back has to ask again.
+    mutating func reset() -> [Effect] {
+        knocking = []
+        waiting = []
+        logins = [:]
+        admitted = [:]
+        accounts = [:]
+        return closeAll(.kicked) { _ in true }
+    }
+
     mutating func recordingEnded() -> [Effect] {
         let effects = stopSharing()
         blocked = []
@@ -374,7 +386,7 @@ struct LiveProtocol: Sendable {
     }
 
     private func mayEnter(_ visitor: Visitor) -> Bool {
-        admitted[visitor] != nil || accounts[visitor].map { alwaysAllowed[$0.id] != nil } == true
+        visitor.link == .recording || admitted[visitor] != nil || accounts[visitor].map { alwaysAllowed[$0.id] != nil } == true
     }
 
     private func isKnown(_ visitor: Visitor) -> Bool {
@@ -568,7 +580,7 @@ struct LiveProtocol: Sendable {
         viewers[index].name = VisitorName.cleaned(name)
         // For their next reload.
         let visitor = viewers[index].visitor
-        if admitted[visitor] != nil { admitted[visitor] = viewers[index].name }
+        if mayEnter(visitor) { admitted[visitor] = viewers[index].name }
     }
 
     /// Call about once a second while anybody is at the door, waiting or connecting.

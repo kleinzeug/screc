@@ -266,7 +266,8 @@ size_t srtc_peer_copy_route(srtc_peer *peer, char *buffer, size_t capacity) {
             default: return "unknown";
             }
         };
-        const std::string route = name(local) + " " + name(remote);
+        const std::string route = name(local) + " " + name(remote) + " "
+            + remote.address().value_or("");
         if (buffer && route.size() < capacity)
             std::memcpy(buffer, route.c_str(), route.size() + 1);
         return route.size();

@@ -79,12 +79,14 @@
   recording, so that people with your link can find it. Without a recording it
   connects to nothing. These parties are involved:</p>
   <ul>
-    <li><strong>The people you let in</strong> see and hear what is being recorded,
+    <li><strong>The people who watch</strong> see and hear what is being recorded,
     and could record it themselves. Picture and sound go directly from your Mac to
     their browser, encrypted. For that, their browser learns your internet address
     and the address of your Mac in its own network, and your Mac learns theirs.
-    Everybody has to ask you first.</li>
-    <li><strong>Anyone who opens your link</strong> before you let them in can tell that
+    There are two kinds of links. Whoever has the <em>one-time link</em> of a recording
+    watches at once, without a name and without asking you, until you reset it or the
+    recording ends. Whoever has your <em>broadcast link</em> has to ask you first.</li>
+    <li><strong>Anyone who opens your broadcast link</strong> before you let them in can tell that
     you are recording, and gets a tiny, blurred preview of what is being recorded: 32 by
     18 pixels, coarser still for small areas, renewed every few seconds. Text of ordinary
     size cannot be read in it, but colours and rough shapes can be seen. You can switch the preview off in Settings. They do not
@@ -106,14 +108,16 @@
     <li><strong>A TURN server</strong>, only if you enter one in Settings. It passes
     on the encrypted stream when a direct connection is impossible, and sees the
     addresses of both sides, but not the content. If you let viewers use it too,
-    everyone you let in receives its user name and password.</li>
+    everyone who watches receives its user name and password.</li>
   </ul>
   <p><strong>On your Mac</strong> screc stores the permanent link and the TURN
   server's details, in a file only your user account can read. The names people enter
-  are kept for the recording only. Resetting the link makes the old one worthless. <em>Stop Sharing</em> disconnects everyone at once, and so does
-  switching the feature off.</p>
+  are kept for the recording only. Resetting the link makes the old one worthless. <em>Reset</em> disconnects everyone at once, and so does
+  switching the feature off. While somebody watches, screc shows you their internet address and
+  the country it belongs to. It finds that out with a list inside the app, without asking
+  anybody, and keeps neither.</p>
   <p><strong>If you watch</strong> somebody's recording at screc.app/live, the person
-  recording sees the name you enter, and the parties above see your internet
+  recording sees the name you enter, if any, your internet address and its country, and the parties above see your internet
   address as described. Your browser stores, for each link, that name and a
   key; clearing the site's data deletes them.
   While you watch, the page keeps the last two minutes in memory, so that you can go

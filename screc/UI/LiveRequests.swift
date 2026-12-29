@@ -15,7 +15,7 @@ struct LiveRequests: Equatable {
     }
 
     static let maxVisible = 3
-    static let guardTime = LiveVisitorList.guardTime
+    static let guardTime = 0.7
     /// Closed means not now. Whoever comes later may be more welcome, but not at once.
     static let quietTime = 60.0
     /// The status takes a moment to agree with what was clicked.

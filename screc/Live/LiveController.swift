@@ -62,6 +62,14 @@ final class LiveController: ObservableObject {
         session?.resetPermanentLink(to: new)
     }
 
+    /// Disconnects everybody. Returns the new link for this recording.
+    func reset() -> String? { session?.reset() }
+
+    func setPaused(_ isPaused: Bool) { session?.setPaused(isPaused) }
+    func setPaused(_ isPaused: Bool, for visitor: LiveProtocol.Visitor) {
+        session?.setPaused(isPaused, for: visitor)
+    }
+
     // MARK: Viewers
 
     // Who need not ask is decided and saved here, at once. The session might be over before

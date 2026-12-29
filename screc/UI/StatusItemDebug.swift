@@ -26,7 +26,7 @@ extension AgentController {
         look.zones = StatusZones(
             viewers: Int(value("viewers") ?? "") ?? 0, waiting: Int(value("waiting") ?? "") ?? 0,
             atDoor: Int(value("door") ?? "") ?? 0,
-            link: value("link").flatMap { ["ready": .ready, "copied": .copied, "unreachable": .unreachable][$0] },
+            broadcast: value("link").flatMap { ["ready": .ready, "copied": .copied, "unreachable": .unreachable, "paused": .paused][$0] },
             agent: value("agent").flatMap { ["watching": .watching, "question": .question][$0] })
         if look.zones.agent == .watching { look.watching = ["Claude Code"] }
         look.questions = Int(value("questions") ?? "") ?? 0
@@ -80,8 +80,7 @@ extension AgentController {
         fields["label"] = .string(button.accessibilityLabel() ?? "")
         fields["main_tool_tip"] = .string(item.debugToolTip(at: button.bounds.maxX - 5))
         fields["popover"] = .array((item.agentPopover?.debugRows ?? []).map { .string($0) })
-        fields["viewers_popover"] = item.liveItem?.isPopoverShown != true ? nil
-            : .array(item.liveItem?.debugRows.map { .string(Self.word($0.state)) } ?? [])
+        fields["broadcast_menu"] = .bool(item.liveItem?.isMenuOpen == true)
         fields["open_links"] = .array((item.liveItem?.debugOpenLinks ?? []).map { .string($0) })
         fields["menu"] = .array(item.debugMenuTitles.map { .string($0) })
         return .object(fields)
@@ -174,16 +173,12 @@ extension AgentController {
 
     // MARK: Live streaming
 
-    static func word(_ state: LiveVisitorList.Row.State) -> String {
-        if case .connected = state { "connected" } else { "\(state)" }
-    }
-
     /// Visitors that do not exist, the first of them with names that are hard to show.
     private static let visitors: [(LiveProtocol.Visitor, String, String)] = {
         let names = ["Zoe", "👩🏽‍💻 Ümit", String(repeating: "Wichtig ", count: 5), "", "مريم", "Zoe"]
         return (0..<40).map { index in
             let key = VisitorKey(P256.KeyAgreement.PrivateKey().publicKey)
-            return (.init(link: .recording, key: key),
+            return (.init(link: index % 3 == 2 ? .permanent : .recording, key: key),
                     index < names.count ? names[index] : "Guest \(index)",
                     String("ABCDEFGHJKLMNPQRSTUV".dropFirst(index % 17).prefix(4)))
         }
@@ -212,29 +207,19 @@ extension AgentController {
         let now = ProcessInfo.processInfo.systemUptime
         status.viewers = chosen("viewers", from: status.waiting.count).map {
             .init(peer: $0, visitor: Self.visitors[$0].0, name: Self.visitors[$0].1,
-                  code: Self.visitors[$0].2, since: now - 75 - Double($0) * 1300, tier: .full,
-                  account: account($0))
+                  code: Self.visitors[$0].2, since: now - 75 - Double($0) * 1300, tier: [.full, .half, .keyframes][$0 % 3],
+                  account: account($0), number: $0 + 1, isPaused: $0 == 1, isHeld: $0 == 1,
+                  bytes: 42_000_000 + $0 * 9_500_000, bitrate: 1_840_000 - $0 * 300_000,
+                  address: ["91.12.34.56", "192.168.1.20", "8.8.8.8"][$0 % 3], delay: 0.41, loss: 0.004)
         }
         return status
     }
 
-    func renderViewers(_ value: (String) -> String?, isDark: Bool) -> AgentHTTPResponse {
-        let status = pretend(value)
-        var list = LiveVisitorList(status)
-        if value("handled") != nil {
-            // The first is let in, the second not, the third gets kicked, the last leaves.
-            _ = list.allow(Self.visitors[0].0, at: 10)
-            _ = list.deny(Self.visitors[1].0, at: 10)
-            _ = list.kick(Self.visitors[2].0, at: 10)
-            var later = status
-            later.viewers.removeLast()
-            list.update(later, at: 10.1)
-        }
-        let content = ViewersPopoverContent(
-            rows: list.rows, atDoor: status.knocking,
-            isPermanentLinkOpen: status.openLinks.contains(.permanent), isSharing: !status.openLinks.isEmpty, perform: { _ in })
-        let size = NSHostingView(rootView: content).fittingSize
-        return png(content, size: size, isDark: isDark)
+    func renderPane(_ value: (String) -> String?, isDark: Bool) -> AgentHTTPResponse {
+        guard let viewer = pretend(value).viewers.first else { return .text(400, "viewers") }
+        let content = ViewerPaneContent(viewer: viewer, region: "Germany", isGone: value("gone") != nil,
+                                        perform: { _ in })
+        return png(content, size: NSHostingView(rootView: content).fittingSize, isDark: isDark)
     }
 
     /// The card that asks whether to let people in.
@@ -282,7 +267,7 @@ extension AgentController {
         guard let live = debugStatusItem?.liveItem else { return .text(500, "no item") }
         func visitor(_ name: String) -> LiveProtocol.Visitor? {
             value(name).flatMap { Int($0) }.flatMap { index in
-                live.debugRows.indices.contains(index) ? live.debugRows[index].visitor : nil
+                live.debugVisitors.indices.contains(index) ? live.debugVisitors[index] : nil
             }
         }
         if value("clipboard") != nil {
@@ -312,7 +297,6 @@ extension AgentController {
         if value("pretend") != nil { live.debugStatus = pretend(value) }
         if value("real") != nil { live.debugStatus = nil }
         if let visitor = visitor("allow") { live.perform(.allow(visitor)) }
-        if let visitor = visitor("allow-always") { live.perform(.allowAlways(visitor)) }
         if value("card") != nil { return .text(200, requestCard(live.debugCard).text) }
         for (name, decision) in [("card-allow", LiveRequestCard.Decision.allow), ("card-deny", .deny),
                                  ("card-always", .allowAlways)] {
@@ -323,13 +307,13 @@ extension AgentController {
         }
         if value("card-dismiss") != nil { live.debugCard.perform(.dismiss) }
         if let visitor = visitor("deny") { live.perform(.deny(visitor)) }
-        if let visitor = visitor("kick") { live.perform(.kick(visitor)) }
+        if let visitor = visitor("kick") { live.perform(.disconnect(visitor)) }
         switch value("copy") {
-        case "recording": live.perform(.copyRecordingLink)
-        case "permanent": live.perform(.copyPermanentLink)
+        case "recording": live.perform(.copyOneTimeLink)
+        case "permanent": live.perform(.copyBroadcastLink)
         default: break
         }
-        if value("stop-sharing") != nil { live.perform(.stopSharing) }
+        if value("stop-sharing") != nil { debugStatusItem?.live?.stopSharing() }
         return .text(200, "ok")
     }
 }

@@ -88,6 +88,12 @@ enum LiveDebug {
         case "kick-and-stop":
             if let viewer { live.kick(viewer.visitor, account: viewer.account) }
             state.stopRecording()
+        case "pause-broadcast": live.setPaused(true)
+        case "resume-broadcast": live.setPaused(false)
+        case "pause-viewer": if let viewer { live.setPaused(true, for: viewer.visitor) }
+        case "resume-viewer": if let viewer { live.setPaused(false, for: viewer.visitor) }
+        case "reset-broadcast": return live.reset()
+        case "viewers": return live.status?.viewers.map { "\($0)" }
         case "stop-sharing": live.stopSharing()
         case "allow-always": if let waiting { live.allow(waiting.visitor, always: true) }
         case "forget": live.alwaysAllowed.keys.forEach { live.forget(account: $0) }

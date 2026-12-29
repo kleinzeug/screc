@@ -160,7 +160,6 @@ targets:
       - path: screc/UI/RectAdjust.swift
       - path: screc/UI/RecordingClick.swift
       - path: screc/UI/StatusZones.swift
-      - path: screc/UI/LiveVisitorList.swift
       - path: screc/UI/LiveRequests.swift
       - path: screc/UI/LiveSettingsInput.swift
       - path: screc/Core/Acknowledgement.swift

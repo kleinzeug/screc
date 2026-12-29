@@ -1,19 +1,24 @@
 import AppKit
 
-/// Live streaming's part of the status item: its zones, its popover and its links.
+/// Live streaming's part of the status item: its symbol, its menu, and the panes about viewers.
 @MainActor
 final class LiveItem {
     /// The item has to be drawn again.
     var onChange: (() -> Void)?
 
     private let live: LiveController
-    private let popover = StatusPopover<ViewersPopoverContent>()
-    private var list: LiveVisitorList?
+    var openSettings: () -> Void = {}
+    private lazy var menu = BroadcastMenu(
+        status: { [weak self] in self?.status }, region: { [weak self] in self?.region(of: $0) },
+        perform: { [weak self] in self?.perform($0) })
+    private var panes: [LiveProtocol.Visitor: ViewerPane] = [:]
+    /// Of addresses, once looked up.
+    private var regions: [String: String] = [:]
     private lazy var card = LiveRequestCard(
         waiting: { [weak self] in self?.status?.waiting ?? [] },
-        // The open popover shows them, too.
+        // The open menu shows them, too.
         isHidden: { [weak self, live] in
-            self?.popover.isShown != false || live.ownWindowsExcluded != true
+            self?.menu.isOpen != false || live.ownWindowsExcluded != true
         },
         decide: { [live] in
             switch $1 {
@@ -63,6 +68,8 @@ final class LiveItem {
         }
         onChange?()
         card.refresh()
+        menu.refresh()
+        refreshPanes()
     }
 
     func addZones(to zones: inout StatusZones) {
@@ -70,7 +77,7 @@ final class LiveItem {
         zones.viewers = status.viewers.count
         zones.waiting = status.waiting.count
         zones.atDoor = status.knocking
-        zones.link = isCopied ? .copied : isUnreachable ? .unreachable : .ready
+        zones.broadcast = isCopied ? .copied : status.isPaused ? .paused : isUnreachable ? .unreachable : .ready
     }
 
     // MARK: Links
@@ -84,7 +91,6 @@ final class LiveItem {
     private func copy(_ link: String?) {
         guard let link else { return }
         Clipboard.copy(link)
-        popover.close()
         // Only shown in the zone, so not if there is none.
         guard status != nil else { return }
         isCopied = true
@@ -98,63 +104,79 @@ final class LiveItem {
         onChange?()
     }
 
-    // MARK: Popover
+    // MARK: Menu
 
-    var isPopoverShown: Bool { popover.isShown }
-    func wasPopoverShown(at click: NSEvent) -> Bool { popover.wasShown(at: click) }
-
-    func showPopover(at rect: NSRect, of view: NSView) {
-        guard let status else { return }
-        list = LiveVisitorList(status)
-        content.map { popover.show($0, at: rect, of: view) }
+    /// `point` is on the screen, below the symbol. Returns when the menu is closed.
+    func openMenu(at point: NSPoint) {
+        menu.open(at: point)
         card.refresh()
     }
 
-    func closePopover() { popover.close() }
+    func closeMenu() { menu.close() }
 
-    /// `rect` is where its zone is now. Without a zone there is no stream any more.
-    func refreshPopover(at rect: NSRect?) {
-        guard popover.isShown else { return }
-        guard let status, let rect else { return closePopover() }
-        list?.update(status, at: Self.now)
-        content.map { popover.update($0, at: rect) }
-    }
-
-    private static var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
-
-    private var content: ViewersPopoverContent? {
-        guard let status, let list else { return nil }
-        return ViewersPopoverContent(
-            rows: list.rows, atDoor: status.knocking, isPermanentLinkOpen: status.openLinks.contains(.permanent),
-            isSharing: !status.openLinks.isEmpty, perform: { [weak self] in self?.perform($0) })
-    }
-
-    func perform(_ action: ViewersPopoverContent.Action) {
-        switch action {
-        case .allow(let visitor):
-            if list?.allow(visitor, at: Self.now) == true { live.allow(visitor) }
-        case .allowAlways(let visitor):
-            if list?.allow(visitor, at: Self.now) == true { live.allow(visitor, always: true) }
-        case .deny(let visitor):
-            if list?.deny(visitor, at: Self.now) == true { live.deny(visitor) }
-        case .kick(let visitor):
-            if list?.kick(visitor, at: Self.now) != nil {
-                live.kick(visitor, account: list?.rows.first { $0.visitor == visitor }?.account)
-            }
-        case .copyRecordingLink: copyRecordingLink()
-        case .copyPermanentLink: copyPermanentLink()
-        case .stopSharing:
-            live.stopSharing()
-            closePopover()
+    /// Nil until it is known, which it is a moment later.
+    private func region(of address: String) -> String? {
+        if let region = regions[address] { return region }
+        Task { [weak self] in
+            let region = await IPRegion.shared.name(of: address)
+            guard let self, regions[address] == nil else { return }
+            regions[address] = region
+            menu.refresh()
+            refreshPanes()
         }
-        content.map { popover.update($0) }
+        return nil
+    }
+
+    func perform(_ action: BroadcastMenu.Action) {
+        switch action {
+        case .copyOneTimeLink: copyRecordingLink()
+        case .copyBroadcastLink: copyPermanentLink()
+        case .openSettings: openSettings()
+        case .setPaused(let isPaused): live.setPaused(isPaused)
+        case .reset: copy(live.reset())
+        case .allow(let visitor): live.allow(visitor)
+        case .deny(let visitor): live.deny(visitor)
+        case .showDetails(let visitor): showPane(of: visitor)
+        case .disconnect(let visitor): disconnect(visitor)
+        case .pause(let visitor, let isPaused): live.setPaused(isPaused, for: visitor)
+        }
+    }
+
+    private func disconnect(_ visitor: LiveProtocol.Visitor) {
+        live.kick(visitor, account: status?.viewers.first { $0.visitor == visitor }?.account)
+    }
+
+    // MARK: Panes
+
+    private func showPane(of visitor: LiveProtocol.Visitor) {
+        if let pane = panes[visitor] { return pane.show() }
+        guard let viewer = status?.viewers.first(where: { $0.visitor == visitor }) else { return }
+        panes[visitor] = ViewerPane(
+            viewer, region: viewer.address.flatMap(region), index: panes.count,
+            perform: { [weak self] action in
+                guard let self else { return }
+                switch action {
+                case .dismiss: panes[visitor]?.close()
+                case .setPaused(let isPaused): live.setPaused(isPaused, for: visitor)
+                case .disconnect: disconnect(visitor)
+                }
+            },
+            onClose: { [weak self] in self?.panes[visitor] = nil })
+    }
+
+    private func refreshPanes() {
+        for (visitor, pane) in panes {
+            let viewer = status?.viewers.first { $0.visitor == visitor }
+            pane.update(viewer, region: viewer?.address.flatMap(region))
+        }
     }
 
     #if DEBUG
     var debugCard: LiveRequestCard { card }
     /// Instead of the real one, for pictures and clicks without visitors.
     var debugStatus: LiveStatus? { didSet { statusChanged() } }
-    var debugRows: [LiveVisitorList.Row] { popover.isShown ? list?.rows ?? [] : [] }
+    var debugVisitors: [LiveProtocol.Visitor] { (status?.waiting.map(\.visitor) ?? []) + (status?.viewers.map(\.visitor) ?? []) }
+    var isMenuOpen: Bool { menu.isOpen }
     func debugEnable(_ isEnabled: Bool) { live.setEnabled(isEnabled) }
     var debugPermanentLink: String? { live.permanentLink }
     var debugOpenLinks: [String] { (status?.openLinks ?? []).map { "\($0)" }.sorted() }
