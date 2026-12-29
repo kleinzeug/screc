@@ -832,6 +832,40 @@ const appSuite = {
 
 // The real page with LiveHarness as the Mac, for what depends on both.
 const joint = {
+  async 'a name instead of the link'() {
+    const { relay, host } = await scene();
+    host.admits = false;
+    const view = await visit(relay, '', { path: '/live/Zoe-Winter' });
+    check('nobody has it', await view.is('unnamed', 12));
+    const claimed = await host.ask('name zoe-winter', 'name');
+    check('free, then claimed', claimed.before === 'available' && claimed.taken_by === 1 && claimed.after === 'mine', JSON.stringify(claimed));
+    await view.reload();
+    check('leads to the Mac, the address stays', await view.is('door', 12)
+      && await view.evaluate('location.pathname + location.hash') === '/live/zoe-winter');
+    await view.enter();
+    await view.is('waiting');
+    host.send(`allow ${(await view.text('#code-tiles')).replace(/\s/g, '')}`);
+    check('and plays', await view.is('live') && await view.moves());
+
+    // Somebody else, who also says to have been first.
+    const other = await Host.start(['--relays', relay.url]);
+    const rival = await other.ask('name zoe-winter', 'name');
+    check('taken, for anybody else', rival.before === 'taken', JSON.stringify(rival));
+    await view.reload();
+    check('the one this browser knows is preferred', await view.is('live', 15) && host.status.viewers.length === 1);
+    await sleep(1.1);
+    const off = await host.ask('name zoe-winter off', 'name');
+    check('given up', off.taken_by === 1 && off.after === 'taken', JSON.stringify(off));
+    await view.reload();
+    check('another owner: warns', await view.is('changed', 12));
+    await view.click('#action');
+    check('goes on when told to', await view.is('door', 12) && !!await until(() => other.status.door === 1, 5));
+    for (const path of ['live/no.such', 'nothing']) {
+      const answer = await fetch(`http://127.0.0.1:${relay.port}/${path}`);
+      check(`${path}: an ordinary 404`, answer.status === 404);
+    }
+  },
+
   async 'let in, renamed, reloaded, removed'() {
     const { relay, host } = await scene();
     host.admits = false;

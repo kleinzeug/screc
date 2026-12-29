@@ -91,6 +91,7 @@ enum HostCommand {
         try await engine.start()
         emit(["event": "started", "permanent": permanent.link.url])
 
+        let nameKey = NostrKey()
         for await line in commands() {
             let words = line.split(separator: " ").map(String.init)
             let waiting = latest.value.waiting.first { $0.code == words.dropFirst().first }
@@ -110,6 +111,15 @@ enum HostCommand {
             case "times": emit(["event": "times"].merging(source.times) { $1 })
             case "metrics":
                 emit(["event": "metrics", "taps": source.taps].merging(Metrics.current) { $1 })
+            // name <name> [off]: claims it for the permanent link, or gives it up.
+            case "name":
+                let relays = LiveNameRelays(urls: option("relays")?.split(separator: ",").map(String.init) ?? [])
+                let secrets = LiveName.Secrets(words[1])
+                let before = await relays.look(for: secrets, mine: nameKey.publicKey)
+                let claim = try LiveNameClaim(secrets, link: words.last == "off" ? nil : permanent.link, since: 1_000,
+                                              at: Int(Date().timeIntervalSince1970), key: nameKey)
+                emit(["event": "name", "before": "\(before)", "taken_by": await relays.publish(claim),
+                      "after": "\(await relays.look(for: secrets, mine: nameKey.publicKey))"])
             case "end": session.end()
             case "quit":
                 session.end()

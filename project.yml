@@ -89,7 +89,7 @@ targets:
       - path: tools/live-harness
       - path: screc/Live
         # The app's side of it.
-        excludes: [LiveController.swift, LiveDebug.swift]
+        excludes: [LiveController.swift, LiveController+Name.swift, LiveDebug.swift]
       # The engine and what it needs, to record without the app.
       - path: screc/Core/ScreenRecorderEngine.swift
       - path: screc/Core/CaptureTap.swift
@@ -146,6 +146,7 @@ targets:
       - path: screc/Live/RTCPeer.swift
       - path: screc/Live/LiveStills.swift
       - path: screc/Live/LiveStore.swift
+      - path: screc/Live/LiveName.swift
       - path: screc/Live/LiveSession.swift
       - path: screc/Live/LiveMedia.swift
       - path: screc/Core/CaptureTap.swift

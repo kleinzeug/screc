@@ -1,6 +1,7 @@
 // The page: from the red dot to somebody's screen, and what it says on the way.
 import { comeBack, isAvailable, logIn } from './discord.js';
 import { parseLink } from './link.js';
+import * as names from './name.js';
 import { Player } from './player.js';
 import { Scene } from './scene.js';
 import { Session } from './session.js';
@@ -40,6 +41,12 @@ const screens = {
   },
   unsupported: { title: 'Not in this browser', text: 'It lacks something that live video needs. A current Safari, Chrome, Edge or Firefox has it.' },
   invalid: { title: 'This link is incomplete', text: 'Copy all of it, including the long part after the # sign, or ask for it again.' },
+  unnamed: { title: 'Nobody broadcasts under this name', text: 'Check the spelling, or ask them for their link. If they have just chosen it, leave this page open: it keeps looking.', busy: true },
+  changed: {
+    title: 'This name leads somewhere else now',
+    text: 'The last time you were here it belonged to another screc. Somebody else may have taken it, or they have a new Mac. Ask them before you go on.',
+    action: 'Go on anyway',
+  },
   outdated: { title: 'This link is newer than this page', text: 'Reload the page. If that does not help, try again in a few minutes.', action: 'Reload' },
   framed: { title: 'Open this on its own', text: 'For your safety, live recordings do not play inside other websites.' },
 };
@@ -243,8 +250,9 @@ async function main() {
   if (window.top !== window) { show('framed'); return; }
   login = await comeBack();
   hasTriedLogin = !!login;
+  const name = nameInAddress();
   try {
-    link = parseLink(location.hash.slice(1));
+    link = parseLink(name ? await linkOf(name) : location.hash.slice(1));
   } catch (error) {
     show(error.reason === 'unknown version' ? 'outdated' : 'invalid');
     return;
@@ -274,6 +282,7 @@ async function main() {
     if (state === 'waiting' && session.isVerified) hasTriedLogin = false;  // it works
     if (state === 'ended') scene.picture = null;
     show(state);
+    if (name && state === 'offline') lookAgain(name);
   };
   session.onStill = picture => {
     scene.show(picture);
@@ -310,6 +319,47 @@ async function main() {
   });
   $('log-out').addEventListener('click', logOut);
   session.start();
+}
+
+// screc.app/live/<name> arrives here as #@<name>, see 404.html, and becomes that again.
+function nameInAddress() {
+  if (!location.hash.startsWith('#@')) return null;
+  const name = names.cleaned(location.hash.slice(2));
+  if (name) history.replaceState(null, '', new URL(name, import.meta.url).pathname);
+  return name;
+}
+
+const nameTime = 60_000;
+let fragment = '';
+async function linkOf(name) {
+  if (!window.crypto?.subtle || !window.WebSocket) return '';  // `isSupported` says so
+  show('connecting');
+  for (;;) {
+    const found = await names.resolve(name);
+    if (found.state === 'found') return fragment = found.fragment;
+    show(found.state);
+    if (found.state === 'changed') {
+      await new Promise(resolve => $('action').addEventListener('click', resolve, { once: true }));
+      await names.forget(name);
+      show('connecting');
+    } else {
+      await sleep(nameTime * (0.5 + Math.random() / 2));
+    }
+  }
+}
+
+// They may have a new link by now. It is under the same name.
+let isLooking = false;
+async function lookAgain(name) {
+  if (isLooking) return;
+  isLooking = true;
+  while (session.state === 'offline') {
+    await sleep(nameTime);
+    if (session.state !== 'offline') break;
+    const found = await names.resolve(name);
+    if (found.state === 'changed' || (found.state === 'found' && found.fragment !== fragment)) location.reload();
+  }
+  isLooking = false;
 }
 
 async function isSupported() {

@@ -19,6 +19,7 @@ struct LiveSettingsSection: View {
             caption("While you record, people with a link can watch in their browser. Picture and sound go directly from this Mac to them, so everyone who gets in learns your internet address. Public relay servers and a server of Cloudflare help to connect: they see your internet address, but not what you stream. Without a recording screc connects to nothing.")
             if live.isEnabled {
                 link
+                BroadcastNameRow()
                 preview
                 viewers
                 AllowedAccounts(isExpanded: showsEverything)

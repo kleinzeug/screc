@@ -27,11 +27,11 @@ export async function logIn(session, silently = false) {
   const { host, key } = session;
   await session.keep();
   const state = token(), salt = token();
-  await Identities.save(`discord ${state}`, { link: location.hash.slice(1), salt, time: Date.now() });
+  await Identities.save(`discord ${state}`, { link: location.hash.slice(1) || `@${location.pathname.split('/').pop()}`, salt, time: Date.now() });
   const challenge = toBase64URL(await hash(encoder.encode(await verifierFor(host, key, salt))));
   location.assign('https://discord.com/oauth2/authorize?' + new URLSearchParams({
     response_type: 'code', client_id: clientId, scope: 'identify', state,
-    redirect_uri: location.origin + location.pathname.replace(/index\.html$/, ''),
+    redirect_uri: new URL('.', import.meta.url).href,
     code_challenge: challenge, code_challenge_method: 'S256', ...(silently && { prompt: 'none' }),
   }));
 }

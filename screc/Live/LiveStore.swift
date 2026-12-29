@@ -12,6 +12,12 @@ struct LiveStore {
         /// Names of Discord accounts, by id.
         var alwaysAllowed: [String: String] = [:]
         var turn: TURN?
+        var name: Name?
+        /// Signs claims to names. Stays the same, also for another name or link: pages
+        /// recognise the Mac by it.
+        var nameKey: Data?
+        /// Given up, but no relay has heard of it yet.
+        var formerNames: [String]?
 
         init() {}
 
@@ -22,6 +28,9 @@ struct LiveStore {
             link = try values.decodeIfPresent(Link.self, forKey: .link)
             alwaysAllowed = try values.decodeIfPresent([String: String].self, forKey: .alwaysAllowed) ?? [:]
             turn = try values.decodeIfPresent(TURN.self, forKey: .turn)
+            name = try values.decodeIfPresent(Name.self, forKey: .name)
+            nameKey = try values.decodeIfPresent(Data.self, forKey: .nameKey)
+            formerNames = try values.decodeIfPresent([String].self, forKey: .formerNames)
         }
     }
 
@@ -29,6 +38,13 @@ struct LiveStore {
         var relays: UInt16
         var secret: Data
         var privateKey: Data
+    }
+
+    /// For `screc.app/live/<name>`.
+    struct Name: Codable, Equatable {
+        var name: String
+        /// Unix time.
+        var since: Int
     }
 
     struct TURN: Codable, Equatable {

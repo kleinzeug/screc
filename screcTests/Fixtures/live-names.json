@@ -1,0 +1,42 @@
+{
+  "valid": [
+    "zoe",
+    "Zoe-Winter",
+    " a1b ",
+    "007",
+    "a--b",
+    "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  ],
+  "invalid": [
+    "",
+    "ab",
+    "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "-zoe",
+    "zoe-",
+    "zoe winter",
+    "zoë",
+    "zoe.w",
+    "zoe/w",
+    "live",
+    "Privacy",
+    "vendor"
+  ],
+  "name": "zoe-winter",
+  "topic": "644d7043611eb54d8a1ab8a038c2e4199494e458fd2666abe081b6efd78afd40",
+  "link": "EAAhg-Qcl-h0KjA7EQi8Khx43gP0vqsmovw2mDVHUaaXxN1YhFSZ5oCdF6GTr4QLAxByIw",
+  "since": 1798000000,
+  "claim": {
+    "id": "f66af3c6f49a9b86f8cb14fa09f1cc00adc1c99bbba9fe527b587a33c55f0134",
+    "pubkey": "f8edbb49e7703a3523b457ca1f2dfafd951c72a7b94162d42cb33ef87962f538",
+    "created_at": 1798000001,
+    "kind": 30078,
+    "tags": [
+      [
+        "d",
+        "644d7043611eb54d8a1ab8a038c2e4199494e458fd2666abe081b6efd78afd40"
+      ]
+    ],
+    "content": "9hTxk9XZLU_-cZRxZfmxAYTcIR0JvmGwpyPbpA1ngpJ3GLft9GluS8KZ4vAIYTE65XZphzAp5Y7o8cHBOn0Ys8LJYUUW1Bs_b57rRDw5SAPFl88-",
+    "sig": "309f213de4d120ca6e10d43d87d20029b2d64e1d9f62b344f1323432deb82a9ac1b95f10fdbfe76dc254a527eb6d92049a5a1687a9c6d9103365d1904cc087f4"
+  }
+}

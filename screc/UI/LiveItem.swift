@@ -86,7 +86,7 @@ final class LiveItem {
     func copyRecordingLink() { copy(live.recordingLink()) }
 
     /// Of all recordings, now and in future.
-    func copyPermanentLink() { copy(live.permanentLink) }
+    func copyPermanentLink() { copy(live.nameLink ?? live.permanentLink) }
 
     private func copy(_ link: String?) {
         guard let link else { return }

@@ -21,6 +21,7 @@ export class Relay {
   // What was seen.
   events = [];
   refused = 0;
+  stored = new Map();    // addressable events, the latest of each key and name
   agents = new Set();    // User-Agent of everyone who connected
 
   #sockets = new Set();
@@ -73,7 +74,9 @@ export const relaysFor = () => relays.map(relay => relay.url);\n`;
       response.writeHead(200, { 'Content-Type': types[extname(path)] ?? 'application/octet-stream', 'Cache-Control': 'no-store' });
       response.end(request.method === 'HEAD' ? undefined : body);
     } catch {
-      response.writeHead(404).end();
+      // As GitHub Pages does.
+      const lost = await readFile(join(root, 'docs/404.html'));
+      response.writeHead(404, { 'Content-Type': 'text/html' }).end(request.method === 'HEAD' ? undefined : lost);
     }
   }
 
@@ -109,7 +112,9 @@ export const relaysFor = () => relays.map(relay => relay.url);\n`;
 
   #receive(client, [type, ...parts]) {
     if (type === 'REQ') {
-      client.subscriptions.set(parts[0], new Set(parts[1]['#x']));
+      client.subscriptions.set(parts[0], new Set(parts[1]['#x'] ?? parts[1]['#d']));
+      for (const event of this.stored.values())
+        if (parts[1]['#d']?.includes(event.tags[0][1])) client.send(['EVENT', parts[0], event]);
       client.send(['EOSE', parts[0]]);
     } else if (type === 'CLOSE') {
       client.subscriptions.delete(parts[0]);
@@ -122,6 +127,8 @@ export const relaysFor = () => relays.map(relay => relay.url);\n`;
       }
       client.send(['OK', event.id, true, '']);
       this.events.push(event);
+      const address = `${event.pubkey} ${event.tags[0][1]}`;
+      if (event.kind === 30078 && !(this.stored.get(address)?.created_at > event.created_at)) this.stored.set(address, event);
       if (this.drop(event)) return;
       for (let copy = 0; copy < this.copies; copy++) setTimeout(() => this.deliver(event), this.delay * (copy + 1));
     }

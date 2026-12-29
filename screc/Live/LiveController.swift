@@ -11,12 +11,16 @@ final class LiveController: ObservableObject {
     @Published private(set) var status: LiveStatus? { didSet { onChange?() } }
     /// Discord accounts that need not ask, by id, with their names.
     @Published private(set) var alwaysAllowed: [String: String] = [:]
+    /// Leads to the permanent link, see `LiveController+Name`.
+    @Published var broadcastName: String?
 
     /// The switch or the status is another now. For the status item.
     var onChange: (() -> Void)?
 
     private let state: AppState
-    private lazy var store = LiveStore()
+    lazy var store = LiveStore()
+    /// Tells the relays, one thing after the other.
+    var nameTask: Task<Void, Never>?
     private var session: LiveSession?
     private var phaseObserver: AnyCancellable?
 
@@ -29,7 +33,10 @@ final class LiveController: ObservableObject {
         phaseObserver = state.$phase.sink { [weak self] phase in
             if phase != .recording { self?.end() }
         }
-        if isEnabled { alwaysAllowed = store.contents.alwaysAllowed }
+        if isEnabled {
+            alwaysAllowed = store.contents.alwaysAllowed
+            broadcastName = store.contents.name?.name
+        }
     }
 
     // MARK: The switch
@@ -40,6 +47,7 @@ final class LiveController: ObservableObject {
         self.isEnabled = isEnabled
         if isEnabled {
             alwaysAllowed = store.contents.alwaysAllowed
+            broadcastName = store.contents.name?.name
             begin()
         } else {
             end()
@@ -60,6 +68,7 @@ final class LiveController: ObservableObject {
         // Not as an argument: without a session it would not be evaluated.
         let new = store.resetLink()
         session?.resetPermanentLink(to: new)
+        publishName()
     }
 
     /// Disconnects everybody. Returns the new link for this recording.
@@ -153,6 +162,8 @@ final class LiveController: ObservableObject {
         #if DEBUG
         LiveDebug.adjust(&configuration)
         #endif
+        // Relays may forget.
+        publishName()
         let id = UUID()
         sessionID = id
         status = LiveStatus()
