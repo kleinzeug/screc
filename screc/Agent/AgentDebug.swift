@@ -62,9 +62,12 @@ extension AgentController {
             if value("whole") != nil {
                 // Connects while the window is open, to see whether that counts
                 // as a change.
-                return png(SettingsView(permissions: PermissionManager(), onClose: {})
+                return png(SettingsView(
+                    permissions: PermissionManager(),
+                    tabs: SettingsTabs(fixed: value("tab").flatMap(SettingsTab.init) ?? .general), onClose: {})
                     .environmentObject(self).environmentObject(debugStatusItem!.live!),
-                           size: CGSize(width: 520, height: Double(value("h") ?? "") ?? 600), isDark: isDark,
+                           size: CGSize(width: SettingsView.size.width,
+                                        height: Double(value("h") ?? "") ?? SettingsView.size.height), isDark: isDark,
                            scroll: Double(value("scroll") ?? "")) {
                         if value("scroll") == nil { _ = self.connect(.codex) }
                     }
@@ -84,6 +87,11 @@ extension AgentController {
                 picture = png(view, size: size, isDark: isDark)
             }
             return picture ?? .text(500, "no picture")
+        case "render-menu":
+            return renderMenu(submenu: value("submenu"), isDark: value("dark") != nil)
+        case "render-settings-window":
+            return renderSettingsWindow(tab: value("tab").flatMap(SettingsTab.init) ?? .general,
+                                        isDark: value("dark") != nil)
         case "render-popover":
             return png(AgentPopoverContent(
                 tools: AgentTool.allCases, watching: [.claudeCode], questions: 2,

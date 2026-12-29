@@ -14,6 +14,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
     private let live: LiveController
     private var onboardingWindow: NSWindow?
     private var settingsWindow: NSWindow?
+    private let settingsTabs = SettingsTabs()
     private var gifEditorWindow: NSWindow?
 
     init(state: AppState, permissions: PermissionManager, store: RecordingStore,
@@ -46,7 +47,9 @@ final class WindowManager: NSObject, NSWindowDelegate {
         permissions.startPolling()
     }
 
-    func showSettings() {
+    /// `tab`: the page to open. Otherwise the last one.
+    func showSettings(tab: SettingsTab? = nil) {
+        if let tab { settingsTabs.current = tab }
         // Rebuilt every time on purpose: the view buffers its edits in @State
         // until Apply, so a reused window would reopen showing a draft the
         // user had cancelled.
@@ -57,12 +60,13 @@ final class WindowManager: NSObject, NSWindowDelegate {
         settingsWindow?.close()
         let window = makeWindow(
             title: "screc Settings",
-            content: AnyView(SettingsView(permissions: permissions,
+            content: AnyView(SettingsView(permissions: permissions, tabs: settingsTabs,
                                           onClose: { [weak self] in
                                               self?.settingsWindow?.close()
                                           })
                 .environmentObject(agents)
                 .environmentObject(live)))
+        settingsTabs.attach(to: window)
         settingsWindow = window
         present(window)
     }

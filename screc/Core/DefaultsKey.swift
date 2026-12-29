@@ -39,6 +39,7 @@ enum DefaultsKey {
     static let liveStreamingEnabled = "liveStreamingEnabled"
     static let liveViewerLimit = "liveViewerLimit"
     static let liveShowsStills = "liveShowsStills"
+    static let settingsTab = "settingsTab"
 }
 
 /// Read-side helpers with defaults that match the SwiftUI `@AppStorage`

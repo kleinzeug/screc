@@ -416,11 +416,26 @@ final class RecordingStore {
         dropFootageOfMissingFiles()
     }
 
-    /// Removes only the overhang — the older files beyond the recents list.
-    /// The recents themselves stay untouched.
-    func clearOlder(toTrash: Bool) {
-        remove(olderRecordings().map(\.url), toTrash: toTrash)
-        dropFootageOfMissingFiles()
+    /// Everything screc lists, newest first.
+    func allRecordings() -> [Listed] {
+        (recordings.map { Listed(url: $0.url, bytes: $0.bytes, date: $0.date, isRecovered: $0.recovered == true) }
+            + olderRecordings().map { Listed(url: $0.url, bytes: $0.bytes, date: $0.date) })
+            .sorted { $0.date > $1.date }
+    }
+
+    struct Listed {
+        var url: URL
+        var bytes: Int64
+        var date: Date
+        var isRecovered = false
+    }
+
+    /// Removes these and nothing else, as far as they are still there.
+    func clear(_ urls: [URL], toTrash: Bool) {
+        let wanted = Set(urls.map { Self.resolvedPath($0.path) })
+        remove(allRecordings().map(\.url).filter { wanted.contains(Self.resolvedPath($0.path)) },
+               toTrash: toTrash)
+        validate()
     }
 
     /// Deletes a single recording, whether it is in the recents list or among

@@ -55,6 +55,7 @@ private struct SettingsDraft: Equatable {
 
 struct SettingsView: View {
     @ObservedObject var permissions: PermissionManager
+    @ObservedObject var tabs: SettingsTabs
     /// Closes the hosting window; the window is rebuilt on every open, so a
     /// discarded draft never survives into the next session.
     var onClose: () -> Void
@@ -94,8 +95,9 @@ struct SettingsView: View {
     @State private var advancedExpanded = false
     @State private var notificationsDenied = false
 
-    init(permissions: PermissionManager, onClose: @escaping () -> Void) {
+    init(permissions: PermissionManager, tabs: SettingsTabs, onClose: @escaping () -> Void) {
         self.permissions = permissions
+        self.tabs = tabs
         self.onClose = onClose
         let saved = SettingsDraft.current()
         _showsCursor = State(initialValue: saved.showsCursor)
@@ -390,17 +392,18 @@ struct SettingsView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            header
-            Divider()
             settingsForm
             Divider()
             // Fixed: the form scrolls above it, these never move.
             buttonPanel
         }
-        .frame(width: 520, height: formatSettingsVisible ? 800 : 600)
+        .frame(width: Self.size.width, height: Self.size.height)
     }
 
-    private var header: some View {
+    /// The same for all pages, so that the window does not jump.
+    static let size = CGSize(width: 600, height: 620)
+
+    private var logo: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Button {
@@ -427,448 +430,23 @@ struct SettingsView: View {
                 .monospacedDigit()
                 .foregroundStyle(.tertiary)
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 14)
+        .padding(.vertical, 4)
     }
 
     private var settingsForm: some View {
         Form {
-            // Everything about capturing the screen: the access it needs,
-            // how it captures, and what comes out.
-            Section("Screen Recording") {
-                LabeledContent("Permission") {
-                    if permissions.granted {
-                        Label("Granted", systemImage: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
-                    } else {
-                        Button("Open System Settings…") {
-                            permissions.openSystemSettings()
-                        }
-                    }
-                }
-                Text("macOS re-confirms screen-recording consent periodically — the occasional system prompt about screc comes from the OS, not from screc.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                HStack(spacing: 8) {
-                    Text("Preset")
-                    Spacer()
-                    if selection != "custom" {
-                        Text(config.shortSummary)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .help(config.detailedSummary)
-                    }
-                    presetPicker
-                }
-                LabeledContent("Keep only the last") {
-                    HStack(spacing: 6) {
-                        if ringCustomMode {
-                            IntField(value: ringMinutesBinding, width: 48)
-                            Text("min")
-                                .foregroundStyle(.secondary)
-                        }
-                        Picker("", selection: ringSelection) {
-                            Text("Off — keep everything").tag(0)
-                            Divider()
-                            ForEach(RecordingConfig.ringPresets, id: \.self) { seconds in
-                                Text(RecordingConfig.ringLabel(seconds)).tag(seconds)
-                            }
-                            Divider()
-                            Text("Custom").tag(-1)
-                        }
-                        .labelsHidden()
-                        .fixedSize()
-                    }
-                }
-                Text(ringExplanation)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            if formatSettingsVisible {
-                Section("Format") {
-                    Picker("Video format", selection: $config.format) {
-                        ForEach(RecordingConfig.Format.allCases, id: \.self) { format in
-                            Text(format.label).tag(format)
-                        }
-                    }
-
-                    LabeledContent("Force aspect ratio") {
-                        HStack(spacing: 10) {
-                            Toggle("", isOn: $config.forceAspect)
-                                .labelsHidden()
-                                .toggleStyle(.checkbox)
-                            // Intrinsic size: a fixed frame centers the popup
-                            // inside it, pushing the chevron off the trailing
-                            // edge where every other picker sits.
-                            Picker("", selection: $config.aspectRatio) {
-                                ForEach(RecordingConfig.aspectPresets, id: \.self) { ratio in
-                                    Text(ratio).tag(ratio)
-                                }
-                            }
-                            .labelsHidden()
-                            .fixedSize()
-                            .disabled(!config.forceAspect)
-                        }
-                    }
-
-                    LabeledContent("Max resolution") {
-                        HStack(spacing: 6) {
-                            Button {
-                                config.resolutionLinked.toggle()
-                                if config.resolutionLinked {
-                                    config.maxHeight = config.maxWidth
-                                }
-                            } label: {
-                                if config.resolutionLinked {
-                                    Image(systemName: "link")
-                                } else {
-                                    BrokenLinkIcon()
-                                }
-                            }
-                            .buttonStyle(.borderless)
-                            .help(config.resolutionLinked
-                                  ? "Linked: both caps stay identical"
-                                  : "Unlinked: caps set independently")
-                            OptionalIntField(value: maxWidthBinding, width: 64)
-                            Text("×")
-                                .foregroundStyle(.secondary)
-                            OptionalIntField(value: maxHeightBinding, width: 64)
-                            Text("px")
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-
-                    Picker("Max frame rate", selection: $config.maxFPS) {
-                        ForEach(config.format == .gif ? gifFPSOptions : videoFPSOptions,
-                                id: \.self) { fps in
-                            Text("\(fps) fps").tag(fps)
-                        }
-                    }
-
-                    if config.format == .gif {
-                        Toggle("Loop forever", isOn: $config.gifLoopForever)
-                        Toggle("Dithering (reduces banding, adds noise)", isOn: ditherEnabled)
-                        if config.gifDitherIntensity > 0 {
-                            LabeledContent("Dither intensity") {
-                                Slider(value: $config.gifDitherIntensity, in: 0.1...1)
-                                    .frame(width: 160)
-                            }
-                        }
-                        Text("Palette optimization and multi-pass encoding need the gifski engine — a possible future upgrade; the built-in encoder uses ImageIO.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        LabeledContent("Video bitrate") {
-                            HStack(spacing: 6) {
-                                if bitrateCustomMode {
-                                    IntField(value: videoBitrateBinding, width: 72)
-                                    Text("kbit/s")
-                                        .foregroundStyle(.secondary)
-                                }
-                                Picker("", selection: bitrateSelection) {
-                                    ForEach(Self.bitratePresets, id: \.self) { kbps in
-                                        Text("\(kbps) kbit/s").tag(kbps)
-                                    }
-                                    Divider()
-                                    Text("Custom").tag(-1)
-                                }
-                                .labelsHidden()
-                                .fixedSize()
-                            }
-                        }
-                        Picker("Audio bitrate", selection: $config.audioBitrateKbps) {
-                            Text("64 kbit/s").tag(64)
-                            Text("96 kbit/s").tag(96)
-                            Text("128 kbit/s").tag(128)
-                            Text("192 kbit/s").tag(192)
-                        }
-
-                        advancedHeader
-                        if advancedExpanded {
-                            VStack(spacing: 0) {
-                                if config.format == .mp4 {
-                                    LabeledContent("H.264 profile") {
-                                        Picker("", selection: $config.h264Profile) {
-                                            Text("Baseline (max compatibility)").tag("baseline")
-                                            Text("Main").tag("main")
-                                            Text("High (best compression)").tag("high")
-                                        }
-                                        .labelsHidden()
-                                        .fixedSize()
-                                    }
-                                    .padding(.vertical, 8)
-                                    Divider()
-                                    LabeledContent("CABAC entropy coding") {
-                                        Toggle("", isOn: $config.h264CABAC)
-                                            .labelsHidden()
-                                            .disabled(config.h264Profile == "baseline")
-                                    }
-                                    .padding(.vertical, 8)
-                                    Divider()
-                                }
-                                LabeledContent("Allow B-frames (frame reordering)") {
-                                    Toggle("", isOn: $config.allowBFrames)
-                                        .labelsHidden()
-                                }
-                                .padding(.vertical, 8)
-                                Divider()
-                                LabeledContent("Keyframe every k seconds") {
-                                    HStack(spacing: 6) {
-                                        Text("k =")
-                                            .foregroundStyle(.secondary)
-                                        IntField(value: keyframeBinding, width: 40)
-                                        Stepper("", value: keyframeBinding, in: 1...10)
-                                            .labelsHidden()
-                                    }
-                                }
-                                .padding(.vertical, 8)
-                                Divider()
-                                LabeledContent("Audio channels") {
-                                    Picker("", selection: $config.audioChannels) {
-                                        Text("Mono").tag(1)
-                                        Text("Stereo").tag(2)
-                                    }
-                                    .labelsHidden()
-                                    .fixedSize()
-                                }
-                                .padding(.vertical, 8)
-                            }
-                        }
-                    }
-
-                    HStack(spacing: 8) {
-                        Text("Preset name")
-                        Spacer()
-                        NameField(text: $presetName)
-                            .frame(width: 180)
-                        if let existing = existingCustomPreset {
-                            // Same footprint as the single save button.
-                            HStack(spacing: 4) {
-                                Button(role: .destructive) {
-                                    deletePreset(existing)
-                                } label: {
-                                    Text("Delete").frame(maxWidth: .infinity)
-                                }
-                                Button {
-                                    savePreset()
-                                } label: {
-                                    Text("Update").frame(maxWidth: .infinity)
-                                }
-                            }
-                            .frame(width: 150)
-                        } else {
-                            Button {
-                                savePreset()
-                            } label: {
-                                Text("Save as new Preset").frame(maxWidth: .infinity)
-                            }
-                            .frame(width: 150)
-                            .disabled(presetName.trimmingCharacters(in: .whitespaces).isEmpty
-                                      || nameShadowsBuiltin)
-                            .help(nameShadowsBuiltin
-                                  ? "A built-in preset already has this name"
-                                  : "")
-                        }
-                    }
-                }
-            }
-
-            Section("Sound") {
-                Toggle("Record System Audio", isOn: $captureSystemAudio)
-                // Plain binding: .onChange(of: micEnabled) does the asking.
-                Toggle("Record Microphone", isOn: $micEnabled)
-                if micEnabled {
-                    if micDenied {
-                        HStack(spacing: 8) {
-                            Text("Microphone access for screc is turned off in System Settings.")
-                                .font(.caption)
-                                .foregroundStyle(.orange)
-                            Button("Open System Settings…") {
-                                NSWorkspace.shared.open(URL(string:
-                                    "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!)
-                            }
-                            .controlSize(.small)
-                        }
-                    } else {
-                        Picker("Input device", selection: $micDeviceID) {
-                            Text("System Default").tag("")
-                            if !micDevices.isEmpty { Divider() }
-                            ForEach(micDevices) { device in
-                                Text(device.name).tag(device.id)
-                            }
-                        }
-                        if bluetoothMicWarning {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text("This microphone belongs to the Bluetooth device you are listening through. macOS switches such a device to hands-free mode whenever its microphone is open, which drops playback and the recorded system audio to telephone quality.")
-                                    .font(.caption)
-                                    .foregroundStyle(.orange)
-                                if let wired = MicDevices.firstNonBluetooth() {
-                                    Button("Use “\(wired.name)” instead") {
-                                        micDeviceID = wired.id
-                                    }
-                                    .controlSize(.small)
-                                }
-                            }
-                        }
-                        LabeledContent("Input meter") {
-                            MicMeterBar(level: micMonitor.level,
-                                        width: Self.micControlWidth)
-                        }
-                        LabeledContent("Microphone level") {
-                            // Percentage left of the slider; the slider and
-                            // the meter share a width, so both rows line up
-                            // on the trailing edge LabeledContent gives them.
-                            HStack(spacing: 8) {
-                                Text("\(Int(micGain * 100)) %")
-                                    .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 44, alignment: .trailing)
-                                Slider(value: $micGain, in: 0...1)
-                                    .frame(width: Self.micControlWidth)
-                            }
-                        }
-                    }
-                    Text("Mixed with the system audio when the recording stops. GIF recordings have no audio.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            Section("Input") {
-                Toggle("Show mouse cursor", isOn: $showsCursor)
-                Toggle("Double mouse cursor size", isOn: $doubleCursorSize)
-                    .disabled(!showsCursor)
-                Toggle("Show mouse clicks", isOn: $showsMouseClicks)
-                Toggle("Show mouse scroll", isOn: $showsMouseScroll)
-                Toggle("Show key strokes", isOn: $showsKeyStrokes)
-                Toggle("Show key combinations", isOn: $showsKeyCombinations)
-                if needsKeyMonitoring && !keyMonitoringGranted {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Showing keys needs the Input Monitoring permission.")
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                        HStack(spacing: 8) {
-                            Button("Allow Input Monitoring…") {
-                                InputMonitor.requestKeyAccess()
-                                refreshKeyMonitoringStatus()
-                            }
-                            .controlSize(.small)
-                            Button("Open System Settings…") {
-                                InputMonitor.openInputMonitoringSettings()
-                            }
-                            .controlSize(.small)
-                        }
-                    }
-                }
-                if anyInputVisualization {
-                    Text("Drawn into the recording only — your own screen stays clean. Works in every capture mode.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            Section("Hotkeys") {
-                ForEach(KeyboardShortcuts.Name.allRecordingShortcuts, id: \.name) { entry in
-                    ShortcutRow(name: entry.name, label: entry.label)
-                }
-                Text("Each mode hotkey starts that mode with what it last recorded; any of them also stops a running recording. Hover a shortcut to clear it back to the default. Hotkey changes apply immediately — Revert and Cancel do not undo them.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            AgentSettingsSection()
-            LiveSettingsSection()
-
-            Section("Storage") {
-                Picker("Location", selection: $storageChoice) {
-                    if RecordingStore.isSandboxed {
-                        // The sandbox has no /tmp and no blanket ~/Movies
-                        // access; the container temp mimics the boot wipe.
-                        Text("Temporary — cleared after restart").tag("tmp")
-                    } else {
-                        Text("/tmp/screc — cleared on reboot").tag("tmp")
-                        Text("~/Movies/screc").tag("movies")
-                    }
-                    Text("Custom folder").tag("custom")
-                }
-                if storageChoice == "custom" {
-                    LabeledContent("Folder") {
-                        HStack(spacing: 8) {
-                            Text(customStoragePath.isEmpty ? "not set" : customStoragePath)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                                .foregroundStyle(.secondary)
-                            Button("Choose…") { chooseCustomFolder() }
-                        }
-                    }
-                }
-                LabeledContent("File name") {
-                    NameField(text: $fileNamePattern)
-                        .frame(width: 220)
-                }
-                Text("Tokens: {date} → 20260726 · {time} → 143005 · applies to new recordings")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Section("General") {
-                Toggle("Discard recordings shorter than 3 seconds",
-                       isOn: $discardShortRecordings)
-                Toggle("Countdown before recording (3 s)", isOn: $countdownEnabled)
-                Toggle("Launch at login", isOn: $launchAtLogin)
-                // Kept last: its "notifications are off" warning appears
-                // directly beneath it.
-                Toggle("Notify when a recording is saved", isOn: $notifyOnFinish)
-                if notifyOnFinish && notificationsDenied {
-                    HStack(spacing: 8) {
-                        Text("Notifications for screc are turned off in System Settings, so no banner will appear.")
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                        Button("Open System Settings…") {
-                            NSWorkspace.shared.open(URL(string:
-                                "x-apple.systempreferences:com.apple.Notifications-Settings.extension")!)
-                        }
-                        .controlSize(.small)
-                    }
-                }
-            }
-            .task { await refreshNotificationStatus() }
-
-            Section("About") {
-                LabeledContent("Version", value: "\(versionString) · \(buildDateString)")
-                LabeledContent("Author", value: "Philipp Holzschneider · Kleinzeug")
-                if BuildFlavor.showsSourceLinks {
-                    LabeledContent("Source") {
-                        Link("github.com/kleinzeug/screc",
-                             destination: BuildFlavor.repositoryURL)
-                    }
-                    LabeledContent("Support") {
-                        Link("Buy me a coffee ☕", destination: BuildFlavor.coffeeURL)
-                    }
-                }
-                Text("""
-                **License** — The source is MIT-licensed: clone it, build it, \
-                change it. If you improve screc, sending the change back \
-                upstream as a pull request is appreciated — a request, not a \
-                condition.
-                """)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                Text("""
-                Binaries distributed through the Mac App Store are covered by \
-                Apple's standard End User License Agreement.
-                """)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                LabeledContent("Privacy") {
-                    Link("screc.app/privacy", destination: BuildFlavor.privacyURL)
-                }
-                AcknowledgementsButton()
+            switch tabs.current {
+            case .general: generalPage
+            case .video: videoPage
+            case .input: inputPage
+            case .hotkeys: hotkeysPage
+            case .broadcast: LiveSettingsSection()
+            case .agents: AgentSettingsSection()
+            case .about: aboutPage
             }
         }
+        // Every page begins at its top.
+        .id(tabs.current)
         .formStyle(.grouped)
         .onAppear {
             // A "movies" choice can't exist in the sandboxed flavor (no
@@ -883,6 +461,7 @@ struct SettingsView: View {
         .onDisappear { micMonitor.stop() }
         .onChange(of: micEnabled) { requestMicAccessIfNeeded() }
         .onChange(of: micDeviceID) { refreshMicStatus() }
+        .onChange(of: tabs.current) { refreshMicStatus() }
         // Coming back from System Settings must update the state in place.
         .onReceive(NotificationCenter.default.publisher(
             for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -907,6 +486,453 @@ struct SettingsView: View {
             if !options.contains(config.maxFPS) {
                 config.maxFPS = config.format == .gif ? 12 : 30
             }
+        }
+    }
+
+    // MARK: - Pages
+
+    @ViewBuilder private var generalPage: some View {
+        Section("Recording") {
+            Toggle("Discard recordings shorter than 3 seconds",
+                   isOn: $discardShortRecordings)
+            Toggle("Countdown before recording (3 s)", isOn: $countdownEnabled)
+            Toggle("Launch at login", isOn: $launchAtLogin)
+            // Kept last: its "notifications are off" warning appears
+            // directly beneath it.
+            Toggle("Notify when a recording is saved", isOn: $notifyOnFinish)
+            if notifyOnFinish && notificationsDenied {
+                HStack(spacing: 8) {
+                    Text("Notifications for screc are turned off in System Settings, so no banner will appear.")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                    Button("Open System Settings…") {
+                        NSWorkspace.shared.open(URL(string:
+                            "x-apple.systempreferences:com.apple.Notifications-Settings.extension")!)
+                    }
+                    .controlSize(.small)
+                }
+            }
+        }
+        .task { await refreshNotificationStatus() }
+
+        Section("Storage") {
+            Picker("Location", selection: $storageChoice) {
+                if RecordingStore.isSandboxed {
+                    // The sandbox has no /tmp and no blanket ~/Movies
+                    // access; the container temp mimics the boot wipe.
+                    Text("Temporary — cleared after restart").tag("tmp")
+                } else {
+                    Text("/tmp/screc — cleared on reboot").tag("tmp")
+                    Text("~/Movies/screc").tag("movies")
+                }
+                Text("Custom folder").tag("custom")
+            }
+            if storageChoice == "custom" {
+                LabeledContent("Folder") {
+                    HStack(spacing: 8) {
+                        Text(customStoragePath.isEmpty ? "not set" : customStoragePath)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .foregroundStyle(.secondary)
+                        Button("Choose…") { chooseCustomFolder() }
+                    }
+                }
+            }
+            LabeledContent("File name") {
+                NameField(text: $fileNamePattern)
+                    .frame(width: 220)
+            }
+            Text("Tokens: {date} → 20260726 · {time} → 143005 · applies to new recordings")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+
+        Section("Screen Recording") {
+            LabeledContent("Permission") {
+                if permissions.granted {
+                    Label("Granted", systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                } else {
+                    Button("Open System Settings…") {
+                        permissions.openSystemSettings()
+                    }
+                }
+            }
+            Text("macOS re-confirms screen-recording consent periodically — the occasional system prompt about screc comes from the OS, not from screc.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private var videoPage: some View {
+        Section("Preset") {
+            HStack(spacing: 8) {
+                Text("Preset")
+                Spacer()
+                if selection != "custom" {
+                    Text(config.shortSummary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(config.detailedSummary)
+                }
+                presetPicker
+            }
+            LabeledContent("Keep only the last") {
+                HStack(spacing: 6) {
+                    if ringCustomMode {
+                        IntField(value: ringMinutesBinding, width: 48)
+                        Text("min")
+                            .foregroundStyle(.secondary)
+                    }
+                    Picker("", selection: ringSelection) {
+                        Text("Off — keep everything").tag(0)
+                        Divider()
+                        ForEach(RecordingConfig.ringPresets, id: \.self) { seconds in
+                            Text(RecordingConfig.ringLabel(seconds)).tag(seconds)
+                        }
+                        Divider()
+                        Text("Custom").tag(-1)
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                }
+            }
+            Text(ringExplanation)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+
+        if formatSettingsVisible {
+            Section("Format") {
+                Picker("Video format", selection: $config.format) {
+                    ForEach(RecordingConfig.Format.allCases, id: \.self) { format in
+                        Text(format.label).tag(format)
+                    }
+                }
+
+                LabeledContent("Force aspect ratio") {
+                    HStack(spacing: 10) {
+                        Toggle("", isOn: $config.forceAspect)
+                            .labelsHidden()
+                            .toggleStyle(.checkbox)
+                        // Intrinsic size: a fixed frame centers the popup
+                        // inside it, pushing the chevron off the trailing
+                        // edge where every other picker sits.
+                        Picker("", selection: $config.aspectRatio) {
+                            ForEach(RecordingConfig.aspectPresets, id: \.self) { ratio in
+                                Text(ratio).tag(ratio)
+                            }
+                        }
+                        .labelsHidden()
+                        .fixedSize()
+                        .disabled(!config.forceAspect)
+                    }
+                }
+
+                LabeledContent("Max resolution") {
+                    HStack(spacing: 6) {
+                        Button {
+                            config.resolutionLinked.toggle()
+                            if config.resolutionLinked {
+                                config.maxHeight = config.maxWidth
+                            }
+                        } label: {
+                            if config.resolutionLinked {
+                                Image(systemName: "link")
+                            } else {
+                                BrokenLinkIcon()
+                            }
+                        }
+                        .buttonStyle(.borderless)
+                        .help(config.resolutionLinked
+                              ? "Linked: both caps stay identical"
+                              : "Unlinked: caps set independently")
+                        OptionalIntField(value: maxWidthBinding, width: 64)
+                        Text("×")
+                            .foregroundStyle(.secondary)
+                        OptionalIntField(value: maxHeightBinding, width: 64)
+                        Text("px")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Picker("Max frame rate", selection: $config.maxFPS) {
+                    ForEach(config.format == .gif ? gifFPSOptions : videoFPSOptions,
+                            id: \.self) { fps in
+                        Text("\(fps) fps").tag(fps)
+                    }
+                }
+
+                if config.format == .gif {
+                    Toggle("Loop forever", isOn: $config.gifLoopForever)
+                    Toggle("Dithering (reduces banding, adds noise)", isOn: ditherEnabled)
+                    if config.gifDitherIntensity > 0 {
+                        LabeledContent("Dither intensity") {
+                            Slider(value: $config.gifDitherIntensity, in: 0.1...1)
+                                .frame(width: 160)
+                        }
+                    }
+                    Text("Palette optimization and multi-pass encoding need the gifski engine — a possible future upgrade; the built-in encoder uses ImageIO.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    LabeledContent("Video bitrate") {
+                        HStack(spacing: 6) {
+                            if bitrateCustomMode {
+                                IntField(value: videoBitrateBinding, width: 72)
+                                Text("kbit/s")
+                                    .foregroundStyle(.secondary)
+                            }
+                            Picker("", selection: bitrateSelection) {
+                                ForEach(Self.bitratePresets, id: \.self) { kbps in
+                                    Text("\(kbps) kbit/s").tag(kbps)
+                                }
+                                Divider()
+                                Text("Custom").tag(-1)
+                            }
+                            .labelsHidden()
+                            .fixedSize()
+                        }
+                    }
+                    Picker("Audio bitrate", selection: $config.audioBitrateKbps) {
+                        Text("64 kbit/s").tag(64)
+                        Text("96 kbit/s").tag(96)
+                        Text("128 kbit/s").tag(128)
+                        Text("192 kbit/s").tag(192)
+                    }
+
+                    advancedHeader
+                    if advancedExpanded {
+                        VStack(spacing: 0) {
+                            if config.format == .mp4 {
+                                LabeledContent("H.264 profile") {
+                                    Picker("", selection: $config.h264Profile) {
+                                        Text("Baseline (max compatibility)").tag("baseline")
+                                        Text("Main").tag("main")
+                                        Text("High (best compression)").tag("high")
+                                    }
+                                    .labelsHidden()
+                                    .fixedSize()
+                                }
+                                .padding(.vertical, 8)
+                                Divider()
+                                LabeledContent("CABAC entropy coding") {
+                                    Toggle("", isOn: $config.h264CABAC)
+                                        .labelsHidden()
+                                        .disabled(config.h264Profile == "baseline")
+                                }
+                                .padding(.vertical, 8)
+                                Divider()
+                            }
+                            LabeledContent("Allow B-frames (frame reordering)") {
+                                Toggle("", isOn: $config.allowBFrames)
+                                    .labelsHidden()
+                            }
+                            .padding(.vertical, 8)
+                            Divider()
+                            LabeledContent("Keyframe every k seconds") {
+                                HStack(spacing: 6) {
+                                    Text("k =")
+                                        .foregroundStyle(.secondary)
+                                    IntField(value: keyframeBinding, width: 40)
+                                    Stepper("", value: keyframeBinding, in: 1...10)
+                                        .labelsHidden()
+                                }
+                            }
+                            .padding(.vertical, 8)
+                            Divider()
+                            LabeledContent("Audio channels") {
+                                Picker("", selection: $config.audioChannels) {
+                                    Text("Mono").tag(1)
+                                    Text("Stereo").tag(2)
+                                }
+                                .labelsHidden()
+                                .fixedSize()
+                            }
+                            .padding(.vertical, 8)
+                        }
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    Text("Preset name")
+                    Spacer()
+                    NameField(text: $presetName)
+                        .frame(width: 180)
+                    if let existing = existingCustomPreset {
+                        // Same footprint as the single save button.
+                        HStack(spacing: 4) {
+                            Button(role: .destructive) {
+                                deletePreset(existing)
+                            } label: {
+                                Text("Delete").frame(maxWidth: .infinity)
+                            }
+                            Button {
+                                savePreset()
+                            } label: {
+                                Text("Update").frame(maxWidth: .infinity)
+                            }
+                        }
+                        .frame(width: 150)
+                    } else {
+                        Button {
+                            savePreset()
+                        } label: {
+                            Text("Save as new Preset").frame(maxWidth: .infinity)
+                        }
+                        .frame(width: 150)
+                        .disabled(presetName.trimmingCharacters(in: .whitespaces).isEmpty
+                                  || nameShadowsBuiltin)
+                        .help(nameShadowsBuiltin
+                              ? "A built-in preset already has this name"
+                              : "")
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var inputPage: some View {
+        Section("Sound") {
+            Toggle("Record System Audio", isOn: $captureSystemAudio)
+            // Plain binding: .onChange(of: micEnabled) does the asking.
+            Toggle("Record Microphone", isOn: $micEnabled)
+            if micEnabled {
+                if micDenied {
+                    HStack(spacing: 8) {
+                        Text("Microphone access for screc is turned off in System Settings.")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                        Button("Open System Settings…") {
+                            NSWorkspace.shared.open(URL(string:
+                                "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!)
+                        }
+                        .controlSize(.small)
+                    }
+                } else {
+                    Picker("Input device", selection: $micDeviceID) {
+                        Text("System Default").tag("")
+                        if !micDevices.isEmpty { Divider() }
+                        ForEach(micDevices) { device in
+                            Text(device.name).tag(device.id)
+                        }
+                    }
+                    if bluetoothMicWarning {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("This microphone belongs to the Bluetooth device you are listening through. macOS switches such a device to hands-free mode whenever its microphone is open, which drops playback and the recorded system audio to telephone quality.")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                            if let wired = MicDevices.firstNonBluetooth() {
+                                Button("Use “\(wired.name)” instead") {
+                                    micDeviceID = wired.id
+                                }
+                                .controlSize(.small)
+                            }
+                        }
+                    }
+                    LabeledContent("Input meter") {
+                        MicMeterBar(level: micMonitor.level,
+                                    width: Self.micControlWidth)
+                    }
+                    LabeledContent("Microphone level") {
+                        // Percentage left of the slider; the slider and
+                        // the meter share a width, so both rows line up
+                        // on the trailing edge LabeledContent gives them.
+                        HStack(spacing: 8) {
+                            Text("\(Int(micGain * 100)) %")
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .frame(width: 44, alignment: .trailing)
+                            Slider(value: $micGain, in: 0...1)
+                                .frame(width: Self.micControlWidth)
+                        }
+                    }
+                }
+                Text("Mixed with the system audio when the recording stops. GIF recordings have no audio.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+
+        Section("Input") {
+            Toggle("Show mouse cursor", isOn: $showsCursor)
+            Toggle("Double mouse cursor size", isOn: $doubleCursorSize)
+                .disabled(!showsCursor)
+            Toggle("Show mouse clicks", isOn: $showsMouseClicks)
+            Toggle("Show mouse scroll", isOn: $showsMouseScroll)
+            Toggle("Show key strokes", isOn: $showsKeyStrokes)
+            Toggle("Show key combinations", isOn: $showsKeyCombinations)
+            if needsKeyMonitoring && !keyMonitoringGranted {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Showing keys needs the Input Monitoring permission.")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                    HStack(spacing: 8) {
+                        Button("Allow Input Monitoring…") {
+                            InputMonitor.requestKeyAccess()
+                            refreshKeyMonitoringStatus()
+                        }
+                        .controlSize(.small)
+                        Button("Open System Settings…") {
+                            InputMonitor.openInputMonitoringSettings()
+                        }
+                        .controlSize(.small)
+                    }
+                }
+            }
+            if anyInputVisualization {
+                Text("Drawn into the recording only — your own screen stays clean. Works in every capture mode.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder private var hotkeysPage: some View {
+        Section("Hotkeys") {
+            ForEach(KeyboardShortcuts.Name.allRecordingShortcuts, id: \.name) { entry in
+                ShortcutRow(name: entry.name, label: entry.label)
+            }
+            Text("Each mode hotkey starts that mode with what it last recorded; any of them also stops a running recording. Hover a shortcut to clear it back to the default. Hotkey changes apply immediately — Revert and Cancel do not undo them.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private var aboutPage: some View {
+        Section {
+            logo
+            LabeledContent("Version", value: "\(versionString) · \(buildDateString)")
+            LabeledContent("Author", value: "Philipp Holzschneider · Kleinzeug")
+            if BuildFlavor.showsSourceLinks {
+                LabeledContent("Source") {
+                    Link("github.com/kleinzeug/screc",
+                         destination: BuildFlavor.repositoryURL)
+                }
+                LabeledContent("Support") {
+                    Link("Buy me a coffee ☕", destination: BuildFlavor.coffeeURL)
+                }
+            }
+            Text("""
+            **License** — The source is MIT-licensed: clone it, build it, \
+            change it. If you improve screc, sending the change back \
+            upstream as a pull request is appreciated — a request, not a \
+            condition.
+            """)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            Text("""
+            Binaries distributed through the Mac App Store are covered by \
+            Apple's standard End User License Agreement.
+            """)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            LabeledContent("Privacy") {
+                Link("screc.app/privacy", destination: BuildFlavor.privacyURL)
+            }
+            AcknowledgementsButton()
         }
     }
 
@@ -982,7 +1008,8 @@ struct SettingsView: View {
         case .authorized:
             micDenied = false
             micDevices = MicDevices.all()
-            micMonitor.start(deviceUID: micDeviceID)
+            // Only while the meter can be seen.
+            tabs.current == .input ? micMonitor.start(deviceUID: micDeviceID) : micMonitor.stop()
         case .notDetermined:
             micDenied = false // nothing refused yet — enabling does the asking
             micMonitor.stop()

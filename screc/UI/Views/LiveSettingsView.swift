@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Settings › Live Streaming. Applies at once, like the agents' section: whoever takes
+/// Settings › Broadcast. Applies at once, like the agents' section: whoever takes
 /// back a link or a permission does not mean “after Apply”.
 struct LiveSettingsSection: View {
     @EnvironmentObject private var live: LiveController
@@ -13,7 +13,7 @@ struct LiveSettingsSection: View {
     var showsEverything = false
 
     var body: some View {
-        Section("Live Streaming") {
+        Section("Broadcast") {
             Toggle("Let people watch recordings live", isOn: Binding(
                 get: { live.isEnabled }, set: { live.setEnabled($0) }))
             caption("While you record, people with a link can watch in their browser. Picture and sound go directly from this Mac to them, so everyone who gets in learns your internet address. Public relay servers and a server of Cloudflare help to connect: they see your internet address, but not what you stream. Without a recording screc connects to nothing.")
@@ -33,8 +33,16 @@ struct LiveSettingsSection: View {
     }
 
     @ViewBuilder private var link: some View {
-        LabeledContent("Permanent link") {
+        LabeledContent("Broadcast Link") {
             HStack(spacing: 8) {
+                // Its end tells a new link from the old one. The whole is a key.
+                if let link = live.permanentLink {
+                    Text(verbatim: "screc.app/live #…\(link.suffix(6))")
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                        .help("The last characters of the link")
+                }
                 Button(isCopied ? "Copied" : "Copy") {
                     guard let link = live.permanentLink else { return }
                     Clipboard.copy(link)
@@ -45,9 +53,12 @@ struct LiveSettingsSection: View {
                     try? await Task.sleep(for: .seconds(1.5))
                     isCopied = false
                 }
-                Button("Reset…") { asksForReset = true }
-                    .alert("Reset the permanent link?", isPresented: $asksForReset) {
-                        Button("Reset", role: .destructive) { live.resetPermanentLink() }
+                Button("Generate New Link…") { asksForReset = true }
+                    .alert("Replace the Broadcast Link?", isPresented: $asksForReset) {
+                        Button("Generate New Link", role: .destructive) {
+                            live.resetPermanentLink()
+                            isCopied = false
+                        }
                         Button("Cancel", role: .cancel) {}
                     } message: {
                         Text("The old link stops working for good and whoever is watching through it is disconnected. Everybody needs the new link, also the accounts you always allow.")
@@ -55,7 +66,7 @@ struct LiveSettingsSection: View {
             }
             .controlSize(.small)
         }
-        caption("Works for every recording. The link button in the menu bar copies another one, for the current recording only. With either, everyone has to ask, and you let them in for that recording.")
+        caption("For people who come back: it works for this and every future recording. Whoever opens it gives a name and asks to be let in, and you decide. For a link that is good for one recording only, use the broadcast menu in the menu bar.")
     }
 
     @ViewBuilder private var preview: some View {
@@ -63,7 +74,7 @@ struct LiveSettingsSection: View {
             .onChange(of: showsStills) {
                 UserDefaults.standard.set(showsStills, forKey: DefaultsKey.liveShowsStills)
             }
-        caption("Whoever opens a link sees a few blurred spots of color of what you record, 32 by 18 pixels, renewed every few seconds. Nothing can be read in it.")
+        caption("Until you let them in, people see a few blurred spots of color of what you record, 32 by 18 pixels, renewed every few seconds. Nothing can be read in it.")
     }
 
     @ViewBuilder private var viewers: some View {

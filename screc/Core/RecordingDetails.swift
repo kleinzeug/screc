@@ -16,8 +16,9 @@ struct RecordingDetails: Codable, Equatable, Sendable {
     var isMeasured: Bool { seconds != nil && width != nil && height != nil }
 
     /// "2:31 · Region 1280 × 720 · 54.8 MB"
-    func summary(isGIF: Bool, bytes: Int64, isRecovered: Bool = false) -> String {
+    func summary(isGIF: Bool, bytes: Int64, isRecovered: Bool = false, date: String? = nil) -> String {
         var parts: [String] = []
+        if let date { parts.append(date) }
         if let seconds { parts.append(Self.length(seconds)) }
         if isGIF { parts.append("GIF") }
         let size = if let width, let height { "\(width) × \(height)" } else { "" }

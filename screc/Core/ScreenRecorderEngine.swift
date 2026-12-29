@@ -139,23 +139,16 @@ final class ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate, @u
         self.byAgent = byAgent
         self.overlay = overlay
         self.overlayArea = overlayArea
-        self.wantsAudio = config.format != .gif
-            && config.audioBitrateKbps > 0
-            && Prefs.captureSystemAudio
+        let isSynthetic = if case .synthetic = target { true } else { false }
+        let tracks = Self.soundTracks(for: config, isSynthetic: isSynthetic)
+        self.wantsAudio = tracks.contains(.systemAudio)
         // With cursor doubling on, the overlay draws the (magnified) cursor;
         // letting SCK draw the real one too would show two pointers.
         self.showsCursor = Prefs.showsCursor && !Prefs.doubleCursorSize
-        var mic = false
-        if case .synthetic = target {
-            // Debug mode never opens the microphone; it generates a tone.
-            mic = config.format != .gif && Prefs.micEnabled
-        } else if config.format != .gif, Prefs.micEnabled {
-            mic = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
-            if Prefs.micEnabled, !mic {
-                Log.engine.notice("mic enabled but permission not granted — recording without it")
-            }
+        self.capturesMic = tracks.contains(.microphone)
+        if config.format != .gif, Prefs.micEnabled, !capturesMic {
+            Log.engine.notice("mic enabled but permission not granted — recording without it")
         }
-        self.capturesMic = mic
         self.micDeviceID = Prefs.micDeviceID
         super.init()
     }
@@ -547,6 +540,20 @@ final class ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate, @u
 
     /// See OutputSizing.pixelSize — extracted so the unit tests can compile
     /// the math without the ScreenCaptureKit dependency chain.
+    /// What a recording has with the settings as they are now.
+    static func soundTracks(for config: RecordingConfig,
+                            isSynthetic: Bool = Prefs.debugMode) -> [FootageTrack] {
+        guard config.format != .gif else { return [] }
+        var tracks: [FootageTrack] = []
+        if config.audioBitrateKbps > 0, Prefs.captureSystemAudio { tracks.append(.systemAudio) }
+        // Debug mode never opens the microphone; it generates a tone.
+        if Prefs.micEnabled,
+           isSynthetic || AVCaptureDevice.authorizationStatus(for: .audio) == .authorized {
+            tracks.append(.microphone)
+        }
+        return tracks
+    }
+
     static func outputPixelSize(contentPoints: CGSize, scale: CGFloat,
                                 maxWidth: Int?, maxHeight: Int?) -> (Int, Int) {
         OutputSizing.pixelSize(contentPoints: contentPoints, scale: scale,

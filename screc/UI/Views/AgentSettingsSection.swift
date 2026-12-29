@@ -17,7 +17,7 @@ struct AgentSettingsSection: View {
             problem
             ForEach(AgentTool.allCases, id: \.self) { AgentToolRow(tool: $0) }
             if suggestsFolder {
-                Text("Agents may not be able to open files in screc's temporary storage and download them instead. A custom folder under Storage makes that easier.")
+                Text("Agents may not be able to open files in screc's temporary storage and download them instead. A custom folder, chosen under General, makes that easier.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

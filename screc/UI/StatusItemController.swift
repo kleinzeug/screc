@@ -117,6 +117,8 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     /// Instead of what screc is doing, for pictures.
     var debugLook: Look? { didSet { updateAppearance() } }
     var debugMenuTitles: [String] { buildMenu().items.map(\.title) }
+    /// The recordings' part of the menu, and what a submenu holds.
+    var debugMenu: NSMenu { buildMenu() }
     var debugButton: NSStatusBarButton? { statusItem.button }
     var debugZones: (zones: StatusZones, start: CGFloat) {
         (zones, statusItem.button.map(stripStart) ?? 0)
@@ -682,66 +684,14 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             }
         }
 
-        store.validate()
-        let older = store.olderRecordings()
-        if !store.recordings.isEmpty || !older.isEmpty {
-            menu.addItem(.separator())
-            if !store.recordings.isEmpty {
-                menu.addItem(NSMenuItem.sectionHeader(title: "Recent Recordings"))
-                for recording in store.recordings {
-                    addRecordingRows(url: recording.url, bytes: recording.bytes,
-                                     isRecovered: recording.recovered == true, to: menu)
-                }
-            }
-            // Files that scrolled out of the recents list (or predate this
-            // run) stay reachable instead of silently accumulating on disk.
-            if !older.isEmpty {
-                let parent = item("Older Recordings (\(older.count))", action: nil)
-                let submenu = NSMenu()
-                submenu.autoenablesItems = false
-                for file in older.prefix(Self.olderMenuLimit) {
-                    addRecordingRows(url: file.url, bytes: file.bytes, to: submenu)
-                }
-                if older.count > Self.olderMenuLimit {
-                    let more = item("… and \(older.count - Self.olderMenuLimit) more",
-                                    action: nil)
-                    more.isEnabled = false
-                    submenu.addItem(more)
-                }
-                submenu.addItem(.separator())
-                let olderBytes = older.reduce(0) { $0 + $1.bytes }
-                let olderSize = ByteCountFormatter.string(fromByteCount: olderBytes,
-                                                          countStyle: .file)
-                // Clears only the overhang — the recents above stay.
-                let clearOlder = Prefs.storageChoice == "tmp"
-                    ? item("Clear Older Recordings (frees \(olderSize))",
-                           action: #selector(clearOlderRecordings))
-                    : item("Clear Older Recordings (\(olderSize))…",
-                           action: #selector(clearOlderRecordings))
-                submenu.addItem(clearOlder)
-                submenu.addItem(item("Open Folder in Finder",
-                                     action: #selector(openStorageFolder)))
-                parent.submenu = submenu
-                menu.addItem(parent)
-            }
-            let totalBytes = store.totalBytes + older.reduce(0) { $0 + $1.bytes }
-            let size = ByteCountFormatter.string(fromByteCount: totalBytes,
-                                                 countStyle: .file)
-            // /tmp clears immediately (throwaway by design); permanent
-            // locations confirm and go through the Trash — hence the ellipsis.
-            let clear = Prefs.storageChoice == "tmp"
-                ? item("Clear All (frees \(size))", action: #selector(clearAll))
-                : item("Clear All (\(size))…", action: #selector(clearAll))
-            menu.addItem(clear)
-        }
+        addRecordings(to: menu)
 
         menu.addItem(.separator())
         if !permissions.granted {
             menu.addItem(item("Grant Screen Recording Access…",
                               action: #selector(openOnboarding)))
         }
-        menu.addItem(item("Settings…", action: #selector(openSettings), key: ","))
-        addRecentSettings(to: menu)
+        addSettings(to: menu)
         menu.addItem(.separator())
         menu.addItem(item("About screc…", action: #selector(openAbout)))
         menu.addItem(.separator())
@@ -752,22 +702,80 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         return menu
     }
 
+    /// So many recordings are directly in the menu.
+    private static let recordingsLimit = 8
     /// Keep the submenu skimmable; overflow is a disabled "… and N more" row
     /// plus the Finder escape hatch.
-    private static let olderMenuLimit = 25
+    private static let otherMenuLimit = 25
+
+    /// All recordings by age: the newest directly, the rest in a submenu.
+    private func addRecordings(to menu: NSMenu) {
+        store.validate()
+        let all = store.allRecordings()
+        guard !all.isEmpty else { return }
+        menu.addItem(.separator())
+        let outlook = RingOutlook()
+        addGroups(of: all.prefix(Self.recordingsLimit), outlook, to: menu)
+
+        let others = all.dropFirst(Self.recordingsLimit)
+        if !others.isEmpty {
+            let parent = item("Other Recordings (\(others.count))", action: nil)
+            let submenu = NSMenu()
+            submenu.autoenablesItems = false
+            addGroups(of: others.prefix(Self.otherMenuLimit), outlook, to: submenu)
+            if others.count > Self.otherMenuLimit {
+                let more = item("… and \(others.count - Self.otherMenuLimit) more", action: nil)
+                more.isEnabled = false
+                submenu.addItem(more)
+            }
+            submenu.addItem(.separator())
+            let size = ByteCountFormatter.string(
+                fromByteCount: others.reduce(0) { $0 + $1.bytes }, countStyle: .file)
+            // Exactly those of this submenu: the ones above stay.
+            let clear = item(Prefs.storageChoice == "tmp" ? "Clear These \(others.count) (frees \(size))"
+                : "Clear These \(others.count) (\(size))…", action: #selector(clearOthers(_:)))
+            clear.representedObject = others.map(\.url)
+            submenu.addItem(clear)
+            submenu.addItem(item("Open Folder in Finder", action: #selector(openStorageFolder)))
+            parent.submenu = submenu
+            menu.addItem(parent)
+        }
+        let size = ByteCountFormatter.string(
+            fromByteCount: all.reduce(0) { $0 + $1.bytes }, countStyle: .file)
+        // /tmp clears immediately (throwaway by design); permanent
+        // locations confirm and go through the Trash — hence the ellipsis.
+        menu.addItem(Prefs.storageChoice == "tmp"
+            ? item("Clear All (frees \(size))", action: #selector(clearAll))
+            : item("Clear All (\(size))…", action: #selector(clearAll)))
+    }
+
+    private func addGroups(of recordings: ArraySlice<RecordingStore.Listed>, _ outlook: RingOutlook,
+                           to menu: NSMenu) {
+        var group: RecordingGroup?
+        for recording in recordings {
+            let next = RecordingGroup(recording.date)
+            if next != group {
+                menu.addItem(NSMenuItem.sectionHeader(title: next.title))
+                group = next
+            }
+            addRecordingRows(recording, ring: outlook.state(of: recording.url), to: menu)
+        }
+    }
 
     /// The four menu rows every listed recording gets: open, plus alternates
     /// for ⌥ (Delete), ⌘ (Reveal in Finder) and ⇧ (Convert to GIF / Edit
     /// Frames). The rows share an empty key equivalent, so AppKit pairs the
     /// alternates by modifier mask.
     /// All of them have two lines, so that nothing jumps under the pointer.
-    private func addRecordingRows(url: URL, bytes: Int64, isRecovered: Bool = false,
+    private func addRecordingRows(_ recording: RecordingStore.Listed, ring: RingState?,
                                   to menu: NSMenu) {
+        let (url, bytes) = (recording.url, recording.bytes)
+        let date = RecordingDate.text(recording.date)
         let name = url.lastPathComponent
         let isGIF = url.pathExtension.lowercased() == "gif"
         func title(_ details: RecordingDetails) -> NSAttributedString {
-            MenuRow.title(details.summary(isGIF: isGIF, bytes: bytes, isRecovered: isRecovered),
-                          detail: name)
+            MenuRow.title(details.summary(isGIF: isGIF, bytes: bytes, isRecovered: recording.isRecovered,
+                                          date: date), detail: name, mark: ring)
         }
         func row(_ what: String, _ action: Selector) -> NSMenuItem {
             let row = item("", action: action)
@@ -778,6 +786,11 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         entry.attributedTitle = title(store.details(of: url, bytes: bytes))
         // Recordings of earlier versions, and those only the folder knows.
         store.measure(url, bytes: bytes) { [weak entry] in entry?.attributedTitle = title($0) }
+        entry.toolTip = switch ring {
+        case .continues: "The next recording of this kind and size goes on with this one."
+        case .closed: "With the current settings the next recording is a new one."
+        case nil: nil
+        }
         entry.representedObject = url
         entry.keyEquivalentModifierMask = []
         menu.addItem(entry)
@@ -943,10 +956,15 @@ final class StatusItemController: NSObject, NSMenuDelegate {
 
     /// The last few output configurations, most recent first, so moving
     /// between (say) Medium MP4 and a GIF preset does not mean a round trip
-    /// through the settings window. Directly in the menu and always there: a
-    /// submenu that only appears once it has something to offer is one nobody
-    /// finds.
-    private func addRecentSettings(to menu: NSMenu) {
+    /// through the settings window.
+    private func addSettings(to parent: NSMenu) {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let settings = item("Settings", action: nil)
+        settings.submenu = menu
+        parent.addItem(settings)
+        menu.addItem(item("Edit Settings…", action: #selector(openSettings), key: ","))
+        menu.addItem(.separator())
         let current = PresetLibrary.currentConfig
         for config in SettingsHistory.menuEntries(SettingsHistory.entries(), current: current) {
             let row = item("", action: #selector(applyRecentSettings(_:)))
@@ -1029,42 +1047,38 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         windowManager.showGIFEditor(url: url)
     }
 
-    private enum ClearScope { case all, olderOnly }
+    @objc private func clearAll() { clear(nil) }
+    @objc private func clearOthers(_ sender: NSMenuItem) {
+        (sender.representedObject as? [URL]).map(clear)
+    }
 
-    @objc private func clearAll() { clear(scope: .all) }
-    @objc private func clearOlderRecordings() { clear(scope: .olderOnly) }
-
-    private func clear(scope: ClearScope) {
+    /// Nil: all of them.
+    private func clear(_ some: [URL]?) {
         // /tmp deletes immediately (throwaway by design); permanent storage
         // confirms, then Trashes (recoverable) rather than deletes. The
         // count/size are re-read at click time, not menu-build time.
         let toTrash = Prefs.storageChoice != "tmp"
-        let older = store.olderRecordings()
-        let count = older.count + (scope == .all ? store.recordings.count : 0)
-        let bytes = older.reduce(0) { $0 + $1.bytes }
-            + (scope == .all ? store.totalBytes : 0)
+        let affected = store.allRecordings().filter { some?.contains($0.url) ?? true }
+        let count = affected.count
+        let bytes = affected.reduce(0) { $0 + $1.bytes }
         if toTrash, count > 0 {
             let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
             let alert = NSAlert()
             alert.messageText = count == 1
                 ? "Move 1 recording to the Trash?"
                 : "Move \(count) recordings to the Trash?"
-            alert.informativeText = scope == .all
+            alert.informativeText = some == nil
                 ? "Every recording screc lists in \(RecordingStore.directory.path) "
                     + "— \(size) in total — will be moved to the Trash."
-                : "The \(count == 1 ? "older recording" : "\(count) older recordings") in "
-                    + "\(RecordingStore.directory.path) — \(size) in total — will be "
-                    + "moved to the Trash. The recent recordings stay."
+                : "Those under Other Recordings — \(size) in total — will be moved to the Trash. "
+                    + "The \(Self.recordingsLimit) most recent ones stay."
             alert.addButton(withTitle: "Move to Trash")
             alert.addButton(withTitle: "Cancel")
             alert.buttons.first?.hasDestructiveAction = true
             NSApp.activate()
             guard alert.runModal() == .alertFirstButtonReturn else { return }
         }
-        switch scope {
-        case .all: store.clearAll(toTrash: toTrash)
-        case .olderOnly: store.clearOlder(toTrash: toTrash)
-        }
+        if let some { store.clear(some, toTrash: toTrash) } else { store.clearAll(toTrash: toTrash) }
     }
 
     @objc private func openStorageFolder() {
