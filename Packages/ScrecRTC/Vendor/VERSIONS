@@ -1,0 +1,8 @@
+# Written by tools/vendor-rtc.sh: component | version | commit | repository
+libdatachannel|v0.25.0|af4d275e6a61ba3da7ed83dec8d2edb63f51a2bc|https://github.com/paullouisageneau/libdatachannel.git
+libjuice|submodule of libdatachannel|9924b454794e00237192c799b7d07d9c7b00af2e|https://github.com/paullouisageneau/libjuice.git
+libsrtp|submodule of libdatachannel|d33b8ffb1491a0b4b58a206889f09800cf7310ab|https://github.com/cisco/libsrtp.git
+usrsctp|submodule of libdatachannel|6a768c4618ca2442cfda21064075f84ff94c1863|https://github.com/paullouisageneau/usrsctp.git
+plog|submodule of libdatachannel|94899e0b926ac1b0f4750bfbd495167b4a6ae9ef|https://github.com/SergiusTheBest/plog.git
+mbedtls|v3.6.8|82e69999f91126589a28b70dd75b69fbcabe2711|https://github.com/Mbed-TLS/mbedtls.git
+secp256k1|v0.7.1|1a53f4961f337b4d166c25fce72ef0dc88806618|https://github.com/bitcoin-core/secp256k1.git
