@@ -25,7 +25,7 @@ enum ClipFinisher {
     /// Folds the microphone into one mixed track (browsers only play the first
     /// audio track of an MP4), applying the gain slider. On failure the
     /// two-track movie is untouched.
-    static func mixMicrophone(into movie: Movie, gain: Double,
+    static func mixMicrophone(into movie: inout Movie, gain: Double,
                               audioBitrateKbps: Int, channels: Int) async throws {
         let audio = movie.tracks.filter { $0 != .video }
         guard audio.contains(.microphone) else { return }
@@ -37,6 +37,7 @@ enum ClipFinisher {
                                        audioBitrateKbps: audioBitrateKbps,
                                        channels: channels == 1 ? 1 : 2)
             _ = try FileManager.default.replaceItemAt(movie.url, withItemAt: mixed)
+            movie.tracks = [.video, .systemAudio]
         } catch {
             try? FileManager.default.removeItem(at: mixed)
             throw error
@@ -45,87 +46,93 @@ enum ClipFinisher {
 }
 
 /// Footage a crash (or a full disk) left behind, turned into movies at launch.
+/// Every file is deleted only once the movie it went into is in place; what
+/// cannot be read or written stays for a later launch.
 enum FootageRecovery {
     /// Sessions another running copy of screc is recording into are left alone.
     @MainActor
     static func run(store: RecordingStore) async {
         for directory in RecordingStore.footageDirectories() {
             guard let session = FootageSession(abandoned: directory) else { continue }
-            let movies: [ClipFinisher.Movie]
-            do {
-                movies = try await recover(session)
-            } catch {
-                // Most likely no room to write; the footage stays for the
-                // next launch.
-                Log.store.error("recovery postponed: \(error.localizedDescription)")
+            if await recover(session, into: store) {
+                session.remove()
+            } else {
                 session.abandon()
-                continue
             }
-            var placed = true
-            for movie in movies {
-                do {
-                    let url = try store.place(movie.url, in: session.storage,
-                                              date: session.manifest.started)
-                    store.add(url, recovered: true)
-                    Log.store.notice("recovered \(url.lastPathComponent, privacy: .public)")
-                } catch {
-                    placed = false
-                    Log.store.error("recovery: \(error.localizedDescription)")
-                }
-            }
-            if placed { session.remove() } else { session.abandon() }
         }
     }
 
-    private static func recover(_ session: FootageSession) async throws -> [ClipFinisher.Movie] {
+    /// False if something had to be left behind.
+    @MainActor
+    private static func recover(_ session: FootageSession, into store: RecordingStore) async -> Bool {
         let files = ((try? FileManager.default.contentsOfDirectory(
             at: session.directory, includingPropertiesForKeys: nil)) ?? [])
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        var complete = true
+
         // Clips that were finished but not yet moved into place.
-        var movies: [ClipFinisher.Movie] = []
         for url in files where url.pathExtension == "mp4"
             && url.lastPathComponent.hasPrefix(FootageSession.clipPrefix) {
-            let audio = try await AVURLAsset(url: url).loadTracks(withMediaType: .audio).count
-            movies.append(.init(url: url, tracks: [.video] + (audio == 2
-                ? [.systemAudio, .microphone] : audio == 1 ? [.systemAudio] : [])))
+            do {
+                let audio = try await AVURLAsset(url: url).loadTracks(withMediaType: .audio).count
+                try await place(.init(url: url, tracks: [.video] + (audio == 2
+                    ? [.systemAudio, .microphone] : audio == 1 ? [.systemAudio] : [])),
+                                from: session, into: store)
+            } catch {
+                complete = false
+                Log.store.error("recovery: \(error.localizedDescription)")
+            }
         }
-        var number = (movies.last?.url.deletingPathExtension().lastPathComponent
-            .dropFirst(FootageSession.clipPrefix.count)).flatMap { Int($0) } ?? 0
 
-        var chunks: [ChunkFile.Contents] = []
+        var chunks: [(url: URL, contents: ChunkFile.Contents)] = []
         for url in files where url.pathExtension == ChunkFile.pathExtension {
             do {
-                chunks.append(try ChunkFile.read(url))
+                chunks.append((url, try ChunkFile.read(url)))
+            } catch ChunkFile.Failure.empty {
+                // Opened, and then nothing was recorded.
             } catch {
+                complete = false
                 Log.store.error("""
-                    dropping \(url.lastPathComponent, privacy: .public): \
+                    keeping \(url.lastPathComponent, privacy: .public): \
                     \(error.localizedDescription, privacy: .public)
                     """)
             }
         }
         // One movie, unless a stretch in the middle is missing.
-        for run in contiguousRuns(chunks) {
-            number += 1
-            let partial = session.scratchURL("partial-\(number).mp4")
-            let url = session.scratchURL("recovered-\(number).mp4")
-            let tracks = try await ClipJoiner.join(chunks: run, start: run[0].start,
-                                                   end: run[run.count - 1].effectiveEnd,
-                                                   to: partial)
-            try? FileManager.default.removeItem(at: url)
-            try FileManager.default.moveItem(at: partial, to: url)
-            movies.append(.init(url: url, tracks: tracks))
-        }
-        for movie in movies {
+        for (number, run) in contiguousRuns(chunks.map(\.contents)).enumerated() {
+            let sources = chunks.prefix(run.count).map(\.url)
+            chunks.removeFirst(run.count)
             do {
-                try await ClipFinisher.mixMicrophone(
-                    into: movie, gain: session.manifest.micGain,
-                    audioBitrateKbps: session.manifest.audioBitrateKbps,
-                    channels: session.manifest.audioChannels)
+                let url = session.scratchURL("recovered-\(number).mp4")
+                let tracks = try await ClipJoiner.join(chunks: run, start: run[0].start,
+                                                       end: run[run.count - 1].effectiveEnd,
+                                                       to: url)
+                try await place(.init(url: url, tracks: tracks), from: session, into: store)
+                for source in sources { try? FileManager.default.removeItem(at: source) }
             } catch {
-                Log.engine.error("mic mix-down failed: \(error.localizedDescription)")
+                // Most likely no room to write.
+                complete = false
+                Log.store.error("recovery postponed: \(error.localizedDescription)")
             }
         }
-        return movies
+        return complete
+    }
+
+    @MainActor
+    private static func place(_ recovered: ClipFinisher.Movie, from session: FootageSession,
+                              into store: RecordingStore) async throws {
+        var movie = recovered
+        do {
+            try await ClipFinisher.mixMicrophone(
+                into: &movie, gain: session.manifest.micGain,
+                audioBitrateKbps: session.manifest.audioBitrateKbps,
+                channels: session.manifest.audioChannels)
+        } catch {
+            Log.engine.error("mic mix-down failed: \(error.localizedDescription)")
+        }
+        let url = try store.place(movie.url, in: session.storage, date: session.manifest.started)
+        store.add(url, recovered: true)
+        Log.store.notice("recovered \(url.lastPathComponent, privacy: .public)")
     }
 
     static func contiguousRuns(_ chunks: [ChunkFile.Contents]) -> [[ChunkFile.Contents]] {

@@ -187,6 +187,8 @@ targets:
       - path: screc/Core/AudioMixdown.swift
       - path: screc/Core/SyntheticSource.swift
       - path: screc/Core/ScrecError.swift
+      - path: screc/Core/RecordingOutcome.swift
+      - path: screc/Core/StallWatch.swift
       - path: screc/Core/Log.swift
       # The engine, recording the synthetic screen.
       - path: screc/Core/RecordingStats.swift

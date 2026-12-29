@@ -244,27 +244,30 @@ final class ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate, @u
         sampleQueue.sync { self.recorder = recorder }
     }
 
-    /// Stops capture. `rest` is what no save has covered yet (nil if that is
-    /// nothing); `duration` is the whole recording's, pauses excluded, so
-    /// callers can discard too-short takes. Saves requested before this have
-    /// been handed over when it returns.
-    func stop() async throws -> (rest: Clip?, duration: TimeInterval) {
+    struct Result {
+        /// What no save has covered yet; nil if that is nothing.
+        var rest: Clip?
+        /// The whole recording's, pauses excluded, so callers can discard
+        /// too-short takes.
+        var duration: TimeInterval
+        /// Set if encoding or writing broke off before the end.
+        var failure: Error?
+        /// Tracks that broke off or have a noticeable stretch missing.
+        var incompleteSound: Set<FootageTrack> = []
+    }
+
+    /// Stops capture. Saves requested before this have been handed over when
+    /// it returns.
+    func stop() async throws -> Result {
         // The recording ends now, not once the stream has wound down — but
         // audio captured up to now is still on its way.
-        sampleQueue.sync {
-            stoppedAt = pausedSince ?? Self.hostNow
-            taps.end()
-            heartbeat?.cancel()
-            heartbeat = nil
-            statsTicker?.cancel()
-            statsTicker = nil
-        }
+        sampleQueue.sync { endTimeline() }
         // Swallow "already stopped" — the auto-stop path arrives here after
         // the system has torn the stream down.
         if let stream {
             try? await stream.stopCapture()
         }
-        let result: (rest: Clip?, duration: TimeInterval)? = sampleQueue.sync {
+        let result: Result? = sampleQueue.sync {
             #if DEBUG
             synthetic?.stop()
             synthetic = nil
@@ -272,7 +275,9 @@ final class ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate, @u
             defer { recorder = nil }
             guard let recorder, recorder.lastFrameTime != nil, let end = timelineNow
             else { return nil }
-            return (recorder.finish(at: end), end.seconds)
+            let rest = recorder.finish(at: end)
+            return Result(rest: rest, duration: end.seconds, failure: recorder.failure,
+                          incompleteSound: recorder.incompleteSound)
         }
         // Saves are handed over through the main queue; let those land first.
         await withCheckedContinuation { done in
@@ -280,6 +285,18 @@ final class ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate, @u
         }
         guard let result else { throw ScrecError.nothingCaptured }
         return result
+    }
+
+    /// Nothing captured from now on counts, whoever ended the recording and
+    /// however long it takes until `stop` is called.
+    private func endTimeline() {
+        guard stoppedAt == nil else { return }
+        stoppedAt = pausedSince ?? Self.hostNow
+        taps.end()
+        heartbeat?.cancel()
+        heartbeat = nil
+        statsTicker?.cancel()
+        statsTicker = nil
     }
 
     // MARK: - Save and continue
@@ -552,18 +569,17 @@ final class ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate, @u
         lastFrame = pixels
         lastArrivalTime = CACurrentMediaTime()
         taps.frame(pixels, at: time)
-        record(pixels, capturedAt: time, countsDrops: true)
+        record(pixels, capturedAt: time, isCaptured: true)
     }
 
-    private func record(_ pixels: CVPixelBuffer, capturedAt time: CMTime, countsDrops: Bool) {
+    private func record(_ pixels: CVPixelBuffer, capturedAt time: CMTime, isCaptured: Bool) {
         guard let recorder, let time = timeline(time) else { return }
         let ticks = CMTimeConvertScale(time, timescale: VideoClock.timescale, method: .default)
         if let last = recorder.lastFrameTime, ticks <= last { return }
-        if recorder.appendFrame(pixels, at: ticks) {
-            framesSinceTick += 1
-        } else if countsDrops {
-            framesDropped += 1
-        }
+        let isRecorded = recorder.appendFrame(pixels, at: ticks)
+        // Only what the screen delivered; repeats would hide a slow capture.
+        guard isCaptured else { return }
+        if isRecorded { framesSinceTick += 1 } else { framesDropped += 1 }
     }
 
     /// Shared by the system-audio and microphone tracks.
@@ -602,13 +618,13 @@ final class ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate, @u
                 lastFrame = fresh
                 let now = Self.hostNow
                 taps.frame(fresh, at: now)
-                record(fresh, capturedAt: now, countsDrops: false)
+                record(fresh, capturedAt: now, isCaptured: false)
                 return
             }
         }
 
         guard let lastFrame, CACurrentMediaTime() - lastArrivalTime > 1.2 else { return }
-        record(lastFrame, capturedAt: Self.hostNow, countsDrops: false)
+        record(lastFrame, capturedAt: Self.hostNow, isCaptured: false)
     }
 
     private func makePixelBuffer() -> CVPixelBuffer? {
@@ -677,10 +693,13 @@ final class ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate, @u
     /// its own size again (twice that with a microphone to mix in). Running
     /// the disk to zero would leave no room to finish anything.
     private func checkDiskSpace(footage: Int64) {
-        guard let free = Self.freeSpace(at: session.directory),
-              free < footage * (capturesMic ? 2 : 1) + Self.diskReserve
-        else { return }
-        reportAutoStop(ScrecError.diskFull)
+        let needed = footage * (capturesMic ? 2 : 1) + Self.diskReserve
+        // Asking takes 10 to 30 ms, as long as a frame or two.
+        DispatchQueue.global(qos: .utility).async { [weak self, directory = session.directory] in
+            guard let free = Self.freeSpace(at: directory), free < needed else { return }
+            guard let self else { return }
+            sampleQueue.async { self.reportAutoStop(ScrecError.diskFull) }
+        }
     }
 
     private static func freeSpace(at url: URL) -> Int64? {
@@ -693,12 +712,12 @@ final class ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate, @u
         return max(Int64(plain), values?.volumeAvailableCapacityForImportantUsage ?? 0)
     }
 
-    /// At most once per recording.
-    private var reportedAutoStop = false
-
+    /// Ends the recording on the spot — a ring would otherwise go on dropping
+    /// real footage in favour of a frozen picture until the main actor gets
+    /// round to `stop` — and then says so, once.
     private func reportAutoStop(_ error: Error) {
-        guard !reportedAutoStop, stoppedAt == nil else { return }
-        reportedAutoStop = true
+        guard stoppedAt == nil else { return }
+        endTimeline()
         Task { @MainActor [onAutoStop] in
             onAutoStop?(error)
         }
@@ -707,8 +726,6 @@ final class ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate, @u
     // MARK: - SCStreamDelegate
 
     nonisolated func stream(_ stream: SCStream, didStopWithError error: Error) {
-        Task { @MainActor [onAutoStop] in
-            onAutoStop?(error)
-        }
+        sampleQueue.async { [self] in reportAutoStop(error) }
     }
 }

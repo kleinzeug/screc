@@ -54,6 +54,23 @@ final class FootageSession: @unchecked Sendable {
     /// A place to build a clip, on the same volume as its destination.
     func scratchURL(_ name: String) -> URL { directory.appendingPathComponent(name) }
 
+    /// Differs whenever something in the folder was written, added or deleted.
+    var activity: String {
+        let keys: Set<URLResourceKey> = [.fileSizeKey, .contentModificationDateKey]
+        return ((try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: Array(keys))) ?? []).map { url in
+                let values = try? url.resourceValues(forKeys: keys)
+                return "\(url.lastPathComponent) \(values?.fileSize ?? 0) "
+                    + "\(values?.contentModificationDate?.timeIntervalSince1970 ?? 0)"
+            }.sorted().joined(separator: "\n")
+    }
+
+    /// Chunks that no clip has taken over yet.
+    var hasFootage: Bool {
+        ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [])
+            .contains { $0.hasSuffix(".\(ChunkFile.pathExtension)") }
+    }
+
     /// Lets go of the footage without deleting it: the next launch recovers it.
     func abandon() { unlock() }
 

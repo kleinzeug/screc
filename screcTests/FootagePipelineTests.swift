@@ -408,9 +408,36 @@ final class FootagePipelineTests: XCTestCase {
     func testGarbageIsRejected() throws {
         let url = directory.appendingPathComponent("garbage.footage")
         try Data(repeating: 7, count: 500).write(to: url)
-        XCTAssertThrowsError(try ChunkFile.read(url))
+        // Told apart from a chunk nothing was written to, which may go.
+        XCTAssertThrowsError(try ChunkFile.read(url)) {
+            guard case ChunkFile.Failure.unreadable = $0 else { return XCTFail("\($0)") }
+        }
         try Data().write(to: url)
-        XCTAssertThrowsError(try ChunkFile.read(url))
+        XCTAssertThrowsError(try ChunkFile.read(url)) {
+            guard case ChunkFile.Failure.empty = $0 else { return XCTFail("\($0)") }
+        }
+    }
+
+    /// Killed right after a cut, with the first frame still in the encoder.
+    func testAChunkWithoutAPictureCountsAsEmpty() throws {
+        let feed = try Feed(config(), in: directory, queue: queue)
+        feed.record(frames: 30)
+        let whole = try ChunkFile.read(ChunkFile.url(in: directory, id: 0))
+        _ = feed.finish()
+        let url = directory.appendingPathComponent("sound.footage")
+        let writer = try ChunkFile.Writer(url: url, start: whole.start)
+        _ = try writer.write(format: try XCTUnwrap(whole.formats[.systemAudio]), for: .systemAudio)
+        for packet in whole.samples.filter({ $0.track == .systemAudio }).prefix(8) {
+            _ = try writer.write(packet)
+        }
+        XCTAssertThrowsError(try ChunkFile.read(url)) {
+            guard case ChunkFile.Failure.empty = $0 else { return XCTFail("\($0)") }
+        }
+        // Damaged is something else: what is lost may have been a picture.
+        try Data(contentsOf: url).dropLast(5).write(to: url)
+        XCTAssertThrowsError(try ChunkFile.read(url)) {
+            guard case ChunkFile.Failure.unreadable = $0 else { return XCTFail("\($0)") }
+        }
     }
 
     func testASessionInUseIsNotAbandoned() throws {

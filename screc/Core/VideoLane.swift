@@ -15,6 +15,8 @@ final class VideoLane: @unchecked Sendable {
     private let queue: DispatchQueue
     private let onFormat: (CMFormatDescription) -> Void
     private let onFrame: (EncodedSample) -> Void
+    /// The encoder dropped a frame that was to be a keyframe.
+    private let onLostKeyframe: () -> Void
     private var format: CMFormatDescription?
     private var hasStarted = false
 
@@ -22,14 +24,17 @@ final class VideoLane: @unchecked Sendable {
     private var finished: [CMSampleBuffer] = []
     private var inFlight = 0
     private var failure: OSStatus = noErr
+    private var lostKeyframe = false
 
     /// Buffers in the session's preferred layout, for frames composed here.
     var pixelBufferPool: CVPixelBufferPool? { VTCompressionSessionGetPixelBufferPool(session) }
 
     init(width: Int, height: Int, config: RecordingConfig, queue: DispatchQueue,
          onFormat: @escaping (CMFormatDescription) -> Void,
-         onFrame: @escaping (EncodedSample) -> Void) throws {
+         onFrame: @escaping (EncodedSample) -> Void,
+         onLostKeyframe: @escaping () -> Void) throws {
         self.queue = queue
+        self.onLostKeyframe = onLostKeyframe
         self.onFormat = onFormat
         self.onFrame = onFrame
         let attributes: [CFString: Any] = [
@@ -110,6 +115,14 @@ final class VideoLane: @unchecked Sendable {
             hasStarted = true
             adoptColor(of: pixels)
         }
+        #if DEBUG
+        if keyframe, swallowsNextKeyframe {
+            swallowsNextKeyframe = false
+            lock.withLock { lostKeyframe = true }
+            queue.async { [weak self] in self?.deliver() }
+            return true
+        }
+        #endif
         lock.withLock { inFlight += 1 }
         let status = VTCompressionSessionEncodeFrame(
             session, imageBuffer: pixels, presentationTimeStamp: time, duration: .invalid,
@@ -124,6 +137,8 @@ final class VideoLane: @unchecked Sendable {
                     failure = status
                 } else if let sample {
                     finished.append(sample)
+                } else if keyframe {
+                    lostKeyframe = true
                 }
             }
             // Under `flush` the caller collects these itself, and this finds
@@ -149,11 +164,22 @@ final class VideoLane: @unchecked Sendable {
         return status == noErr ? nil : ScrecError.writerFailed("video encoder (\(status))")
     }
 
+    #if DEBUG
+    /// What VideoToolbox reports when a hardware encoder breaks down.
+    func simulateFailure() { lock.withLock { failure = kVTVideoEncoderMalfunctionErr } }
+    /// The encoder swallows the next keyframe without an error.
+    var swallowsNextKeyframe = false
+    #endif
+
     private func deliver() {
-        let samples = lock.withLock {
-            defer { finished.removeAll() }
-            return finished
+        let (samples, lostKeyframe) = lock.withLock {
+            defer {
+                finished.removeAll()
+                self.lostKeyframe = false
+            }
+            return (finished, self.lostKeyframe)
         }
+        if lostKeyframe { onLostKeyframe() }
         for sample in samples {
             if let description = sample.formatDescription, description != format {
                 format = description

@@ -41,8 +41,13 @@ enum ChunkFile {
 
     enum Failure: LocalizedError {
         case unreadable(String)
+        /// Nothing in it: the recording broke off right after opening it.
+        case empty
         var errorDescription: String? {
-            switch self { case .unreadable(let why): "Unreadable footage: \(why)" }
+            switch self {
+            case .unreadable(let why): "Unreadable footage: \(why)"
+            case .empty: "Empty footage"
+            }
         }
     }
 
@@ -158,10 +163,18 @@ enum ChunkFile {
             }
             offset = body + length
         }
-        guard let contents else { throw Failure.unreadable("no header") }
+        guard let contents else {
+            throw data.isEmpty ? Failure.empty : Failure.unreadable("no header")
+        }
+        // Broke off before the encoder returned the first frame: at most a
+        // moment of sound, which makes no movie.
+        if contents.end == nil, offset == data.count,
+           !contents.samples.contains(where: { $0.track == .video }) {
+            throw Failure.empty
+        }
         guard contents.formats[.video] != nil,
-              let first = contents.samples.first(where: { $0.track == .video }), first.isSync
-        else { throw Failure.unreadable("no decodable video") }
+              contents.samples.contains(where: { $0.track == .video })
+        else { throw Failure.unreadable("no picture") }
         return contents
     }
 

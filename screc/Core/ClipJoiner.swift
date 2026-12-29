@@ -26,6 +26,21 @@ enum ClipJoiner {
     @discardableResult
     static func join(chunks: [ChunkFile.Contents], start: CMTime, end: CMTime,
                      to output: URL) async throws -> [FootageTrack] {
+        var (chunks, start) = (chunks, start)
+        // A chunk opens with a keyframe. If the encoder failed to deliver it,
+        // the clip starts with the first one there is; further in, such a
+        // chunk simply continues the one before.
+        if let first = chunks.first,
+           first.samples.first(where: { $0.track == .video })?.isSync == false {
+            let pictures = chunks.flatMap(\.samples).filter { $0.track == .video }
+            guard let key = pictures.first(where: \.isSync) else {
+                throw ScrecError.writerFailed("the footage has no keyframe")
+            }
+            for index in chunks.indices {
+                chunks[index].samples.removeAll { $0.track == .video && $0.dts < key.dts }
+            }
+            start = key.pts
+        }
         var formats: [FootageTrack: CMFormatDescription] = [:]
         for chunk in chunks { formats.merge(chunk.formats) { first, _ in first } }
         guard formats[.video] != nil else {

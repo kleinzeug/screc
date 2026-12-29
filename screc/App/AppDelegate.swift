@@ -186,8 +186,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         terminationReplyPending = true
         state.onReturnToIdle = { [weak self] in self?.replyToPendingTermination() }
         // Safety net: a hung finalization must not make the app unquittable.
+        // A long recording may take its time, though.
         Task { [weak self] in
-            try? await Task.sleep(for: .seconds(30))
+            var watch = StallWatch(limit: 30)
+            while let self, self.terminationReplyPending,
+                  !watch.isStalled(self.state.finishingActivity,
+                                   at: ProcessInfo.processInfo.systemUptime) {
+                try? await Task.sleep(for: .seconds(1))
+            }
             self?.replyToPendingTermination()
         }
         return .terminateLater

@@ -59,6 +59,15 @@ All notable changes to screc. Versions follow [semantic versioning](https://semv
 
 ### Fixed
 
+- When the system, a full disk or an error ends a recording, it ends at that
+  moment. It used to go on until you dismissed the alert, adding a frozen
+  picture. The alert now comes after saving and says what was really saved.
+- Recovering a recording after a crash no longer deletes footage it could not
+  read or had no room to write, and a damaged stretch no longer costs the rest.
+- Quitting while a recording is being saved waits as long as saving makes
+  progress, instead of 30 seconds at most.
+- Sound that cannot be read or encoded, for instance from an unusual
+  microphone, no longer ends the recording; you are told that it is incomplete.
 - With mouse clicks shown, a click could reappear at the end of a recording if the
   screen did not change any more.
 - GIFs no longer lose frames when the recording's frame rate equals the GIF's:
