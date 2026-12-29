@@ -4,6 +4,13 @@ All notable changes to screc. Versions follow [semantic versioning](https://semv
 
 ## Unreleased
 
+### Added
+
+- **Recent settings, directly in the menu**: the last five output
+  configurations you applied or recorded with, one click each, with a
+  checkmark on the active one. A configuration picked during a recording
+  applies to the next one.
+
 ### Changed
 
 - **A region you have drawn stays put.** Clicking or dragging outside it no

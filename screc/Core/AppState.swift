@@ -204,6 +204,7 @@ final class AppState: ObservableObject {
                 // default and mode memory — a failed one must not overwrite
                 // the last working configuration.
                 defaultMode = Self.mode(for: request)
+                if let activeConfig { SettingsHistory.remember(activeConfig) }
                 switch request {
                 case .region(let id, let rect):
                     ModeMemory.rememberRegion(display: id, rect: rect)

@@ -384,6 +384,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         }
         menu.addItem(item("Settings…", action: #selector(openSettings), key: ","))
         addRecentSettings(to: menu)
+        menu.addItem(.separator())
         menu.addItem(item("About screc…", action: #selector(openAbout)))
         menu.addItem(.separator())
         // Quitting mid-recording is safe (the app delegate finalizes the file
@@ -568,19 +569,14 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         NSScreen.screens.first { $0.displayID == displayID }?.localizedName ?? "Display"
     }
 
-    /// Recently applied output configurations, most recent first, so moving
+    /// The last few output configurations, most recent first, so moving
     /// between (say) Medium MP4 and a GIF preset does not mean a round trip
-    /// through the settings window. Appears once there is a second config to
-    /// switch to; a submenu holding only the config you are already on would
-    /// be a menu entry that does nothing.
+    /// through the settings window. Directly in the menu and always there: a
+    /// submenu that only appears once it has something to offer is one nobody
+    /// finds.
     private func addRecentSettings(to menu: NSMenu) {
-        let entries = SettingsHistory.entries()
-        guard entries.count >= 2 else { return }
-        let parent = item("Recent Settings", action: nil)
-        let submenu = NSMenu()
-        submenu.autoenablesItems = false
         let current = PresetLibrary.currentConfig
-        for (index, config) in entries.enumerated() {
+        for config in SettingsHistory.menuEntries(SettingsHistory.entries(), current: current) {
             let row = item("", action: #selector(applyRecentSettings(_:)))
             row.attributedTitle = Self.recentSettingsTitle(
                 name: SettingsHistory.name(for: config),
@@ -588,11 +584,9 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             // The checkmark is what makes the list scannable: it says which
             // one you are on without reading any of the numbers.
             row.state = config == current ? .on : .off
-            row.representedObject = index
-            submenu.addItem(row)
+            row.representedObject = config
+            menu.addItem(row)
         }
-        parent.submenu = submenu
-        menu.addItem(parent)
     }
 
     /// Name on top, dimmed resolution/quality summary underneath — enough to
@@ -634,12 +628,8 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     /// Recalling an entry re-applies it and bubbles it to the front, so the
     /// pair you alternate between stays at the top of the list.
     @objc private func applyRecentSettings(_ sender: NSMenuItem) {
-        guard let index = sender.representedObject as? Int else { return }
-        let entries = SettingsHistory.entries()
-        guard entries.indices.contains(index) else { return }
-        let config = entries[index]
-        PresetLibrary.setCurrent(config)
-        SettingsHistory.remember(config)
+        guard let config = sender.representedObject as? RecordingConfig else { return }
+        SettingsHistory.recall(config)
     }
 
     @objc private func cancelSelection() { state.cancelSelection() }

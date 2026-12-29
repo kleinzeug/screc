@@ -243,7 +243,7 @@ struct SettingsView: View {
         defaults.set(edited.showsKeyCombinations, forKey: DefaultsKey.showsKeyCombinations)
         defaults.set(edited.storageChoice, forKey: DefaultsKey.storageChoice)
         defaults.set(edited.fileNamePattern, forKey: DefaultsKey.fileNamePattern)
-        // Both sides of the change join the menu's Recent Settings list: the
+        // Both sides of the change join the menu's recent settings: the
         // config being replaced is exactly the one you will want to go back
         // to, and remembering only the new one would leave nothing to switch
         // between after the first Apply.
@@ -300,11 +300,26 @@ struct SettingsView: View {
         config = saved.config
         customPresets = saved.customPresets
         pendingCustomFolder = nil
-        // Derived UI state has to follow the values back.
-        selection = (PresetLibrary.builtins + saved.customPresets)
-            .first { $0.config == saved.config }?.id ?? "custom"
-        bitrateCustomMode = !Self.bitratePresets.contains(saved.config.videoBitrateKbps)
+        syncPresetState()
         refreshMicStatus()
+    }
+
+    /// Derived UI state has to follow a config that was set from outside the
+    /// controls.
+    private func syncPresetState() {
+        let match = allPresets.first { $0.config == config }
+        selection = match?.id ?? "custom"
+        presetName = match.flatMap { $0.id.hasPrefix("custom.") ? $0.name : nil }
+            ?? uniquePresetName()
+        bitrateCustomMode = !Self.bitratePresets.contains(config.videoBitrateKbps)
+    }
+
+    /// An entry was picked from the menu while this window is open. Take the
+    /// configuration over as saved; the other edits stay as they are.
+    private func adoptRecalledConfig() {
+        config = PresetLibrary.currentConfig
+        baseline.config = config
+        syncPresetState()
     }
 
     private var buttonPanel: some View {
@@ -846,6 +861,10 @@ struct SettingsView: View {
         .onReceive(NotificationCenter.default.publisher(
             for: NSApplication.didResignActiveNotification)) { _ in
             micMonitor.stop()
+        }
+        .onReceive(NotificationCenter.default.publisher(
+            for: SettingsHistory.didRecall)) { _ in
+            adoptRecalledConfig()
         }
         .onChange(of: config.format) {
             // Keep fps valid when the option list switches with the format.

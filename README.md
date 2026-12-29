@@ -39,9 +39,10 @@ for whichever mode ran last, without picking one — the keyboard equivalent of
 right-clicking the menu-bar item. Stop has two keys bound to it, and both also
 back out of an open picker or a running countdown.
 
-The menu keeps the last five output configurations you applied under **Recent
-Settings**, most recent first, so switching between (say) Medium MP4 and a GIF
-preset is one click rather than a trip through the settings window.
+The last five output configurations you applied or recorded with sit right below
+**Settings…** in the menu, most recent first and with a checkmark on the active
+one, so switching between (say) Medium MP4 and a GIF preset is one click rather
+than a trip through the settings window.
 
 Output is live-encoded H.264/HEVC at your target bitrate, or GIF (auto-converted
 on stop, with an in-app frame editor for trimming frames). Recordings land in

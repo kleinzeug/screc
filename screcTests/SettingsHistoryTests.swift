@@ -36,6 +36,25 @@ final class SettingsHistoryTests: XCTestCase {
         XCTAssertFalse(list.contains(configs[0]))
     }
 
+    func testMenuIsNeverEmpty() {
+        let current = config(width: 800)
+        XCTAssertEqual(SettingsHistory.menuEntries([], current: current), [current])
+    }
+
+    /// Recording or applying decides the order; merely being current does not.
+    func testMenuKeepsHistoryOrderWhenCurrentIsListed() {
+        let a = config(width: 800), b = config(width: 1280)
+        XCTAssertEqual(SettingsHistory.menuEntries([a, b], current: b), [a, b])
+    }
+
+    func testMenuListsAnUnrememberedCurrentWithinTheLimit() {
+        let history = (1...SettingsHistory.limit).map { config(width: $0 * 100) }
+        let current = config(width: 1337)
+        let list = SettingsHistory.menuEntries(history, current: current)
+        XCTAssertEqual(list.first, current)
+        XCTAssertEqual(list.count, SettingsHistory.limit)
+    }
+
     func testSummaryNamesCodecSizeAndRate() {
         XCTAssertEqual(SettingsHistory.summary(for: config(width: 1920)),
                        "H.264 · 1920 px · 30 fps · 1200 kbps")

@@ -19,8 +19,29 @@ enum SettingsHistory {
         return Array(list.prefix(limit))
     }
 
-    /// Called when Apply lands and when an entry is recalled from the menu:
-    /// the config bubbles to the front either way, so the two you alternate
+    /// What the menu lists. The current configuration is always among them,
+    /// so the list is never empty and always has one entry to check — even
+    /// before anything was ever applied or recorded.
+    static func menuEntries(_ history: [RecordingConfig],
+                            current: RecordingConfig) -> [RecordingConfig] {
+        history.contains(current) ? history : merged(history, adding: current)
+    }
+
+    /// Posted when `recall` replaces the current configuration, so an open
+    /// Settings window can follow instead of later applying a stale draft.
+    static let didRecall = Notification.Name("screc.settingsRecalled")
+
+    /// Makes an entry from the menu current. A recording already running keeps
+    /// the configuration it was started with.
+    @MainActor
+    static func recall(_ config: RecordingConfig) {
+        PresetLibrary.setCurrent(config)
+        remember(config)
+        NotificationCenter.default.post(name: didRecall, object: nil)
+    }
+
+    /// Called when Apply lands, when a recording has started, and when an
+    /// entry is recalled from the menu: the config bubbles to the front either way, so the two you alternate
     /// between stay at the top instead of sinking past the ones you don't.
     static func remember(_ config: RecordingConfig) {
         persist(merged(entries(), adding: config))
