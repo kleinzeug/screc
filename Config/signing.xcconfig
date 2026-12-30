@@ -13,3 +13,6 @@ CODE_SIGN_ENTITLEMENTS = Config/screc-dev.entitlements
 // own DEVELOPMENT_TEAM in Config/local.xcconfig — it is gitignored, and
 // values here override the defaults above.
 #include? "local.xcconfig"
+
+// From `git describe`, see tools/version.sh. Not committed.
+#include? "version.xcconfig"

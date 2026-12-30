@@ -358,7 +358,7 @@ struct SettingsView: View {
         !SettingsView.bitratePresets.contains(PresetLibrary.currentConfig.videoBitrateKbps)
 
     private var versionString: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—"
+        BuildFlavor.version
     }
 
     /// When this binary was produced. Release and store builds stamp

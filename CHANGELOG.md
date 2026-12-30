@@ -6,6 +6,8 @@ All notable changes to screc. Versions follow [semantic versioning](https://semv
 
 ### Added
 
+- The menu shows the version, as in "About screc v1.1.163…". It counts up with
+  every change.
 - **Keep only the last…**: a recording can run for as long as you like and keep
   only its last 30 seconds to 120 minutes on disk. Settings shows how much
   space that takes, the menu-bar item how full the buffer is

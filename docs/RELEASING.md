@@ -31,7 +31,7 @@ xcodegen generate
 STAMP=$(date -u +%Y%m%d%H%M)
 xcodebuild archive -project screc.xcodeproj -scheme screc -configuration AppStore \
   -archivePath dist/screc-appstore.xcarchive -destination 'generic/platform=macOS' \
-  MARKETING_VERSION=1.0.0 CURRENT_PROJECT_VERSION="$STAMP" -allowProvisioningUpdates
+  MARKETING_VERSION="$(tools/version.sh)" CURRENT_PROJECT_VERSION="$STAMP" -allowProvisioningUpdates
 xcodebuild -exportArchive -archivePath dist/screc-appstore.xcarchive \
   -exportOptionsPlist Config/ExportOptionsAppStore.plist \
   -exportPath dist/appstore -allowProvisioningUpdates

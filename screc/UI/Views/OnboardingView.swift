@@ -51,7 +51,7 @@ struct OnboardingView: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-            Text("Version \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—")")
+            Text("Version \(BuildFlavor.version)")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
         }

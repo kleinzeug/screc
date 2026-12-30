@@ -180,13 +180,14 @@ locally — see [docs/RELEASING.md](docs/RELEASING.md).)
 
 ### Versioning
 
-The version comes from the `MARKETING_VERSION` build setting (`1.0.0`), and the
-build number from `CURRENT_PROJECT_VERSION`. Release tooling overrides both on
-the command line — the version derived from `git describe`, the build number a
-UTC timestamp so it always increases:
+The version comes from `git describe`: tag `v1.1.0` and 163 commits since make
+1.1.163. `tools/version.sh` writes it into the gitignored
+`Config/version.xcconfig` before every build. Without git or its tags it is the
+`MARKETING_VERSION` of `project.yml`. Release tooling passes it on the command
+line, with a UTC timestamp as the build number so that it always increases:
 
 ```sh
-xcodebuild … MARKETING_VERSION=1.0.0 CURRENT_PROJECT_VERSION=$(date -u +%Y%m%d%H%M)
+xcodebuild … MARKETING_VERSION="$(tools/version.sh)" CURRENT_PROJECT_VERSION=$(date -u +%Y%m%d%H%M)
 ```
 
 They are deliberately *not* patched into `Info.plist` by a build phase: Xcode's

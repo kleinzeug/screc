@@ -12,3 +12,6 @@ CODE_SIGN_STYLE = Automatic
 DEVELOPMENT_TEAM =
 
 #include? "local.xcconfig"
+
+// From `git describe`, see tools/version.sh. Not committed.
+#include? "version.xcconfig"

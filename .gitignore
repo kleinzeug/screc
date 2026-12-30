@@ -16,6 +16,9 @@ xcuserdata/
 # Local signing identity — never commit account information.
 Config/local.xcconfig
 
+# Written before every build, from `git describe`.
+Config/version.xcconfig
+
 # Pre-release working document (local checklist, not part of the project).
 release-review.md
 

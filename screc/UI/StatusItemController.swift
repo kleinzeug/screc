@@ -670,7 +670,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         }
         addSettings(to: menu)
         menu.addItem(.separator())
-        menu.addItem(item("About screc…", action: #selector(openAbout)))
+        menu.addItem(item("About screc v\(BuildFlavor.version)…", action: #selector(openAbout)))
         menu.addItem(.separator())
         // Quitting mid-recording is safe (the app delegate finalizes the file
         // first) — the label just says so.

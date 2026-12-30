@@ -397,7 +397,7 @@ xcodebuild archive \
   -project screc.xcodeproj -scheme screc -configuration AppStore \
   -archivePath dist/screc-appstore.xcarchive \
   -destination 'generic/platform=macOS' \
-  MARKETING_VERSION=1.0.0 CURRENT_PROJECT_VERSION="$STAMP" \
+  MARKETING_VERSION="$(tools/version.sh)" CURRENT_PROJECT_VERSION="$STAMP" \
   -allowProvisioningUpdates
 
 xcodebuild -exportArchive \
@@ -448,5 +448,6 @@ backup lives outside the repo next to the API key, in
 `~/Documents/App Development/App Store Connect/`.
 
 `CURRENT_PROJECT_VERSION` must be higher than any previously uploaded build;
-the UTC timestamp guarantees that without bookkeeping. Bump
-`MARKETING_VERSION` in `project.yml` for each new release version.
+the UTC timestamp guarantees that without bookkeeping. The
+version comes from the last tag and the commits since (`tools/version.sh`); tag
+`v1.2.0` to begin the next one.

@@ -4,6 +4,10 @@ import Foundation
 /// anything else was built from source (or downloaded directly), which is
 /// where pointing at the repository and the tip jar makes sense.
 enum BuildFlavor {
+    /// The semantic version, from MARKETING_VERSION in project.yml.
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
+        as? String ?? "—"
+
     /// PLACEHOLDER — not linked from anywhere yet, deliberately: the real URL
     /// contains the numeric app id, which only exists once the App Store
     /// Connect record does. Fill it in and wire up a "Rate screc" link then

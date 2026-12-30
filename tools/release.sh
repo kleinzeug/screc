@@ -56,10 +56,7 @@ VERSION=${VERSION#v}
 # Versions are passed as build settings, never patched into Info.plist after
 # the fact: Xcode's plist-processing step can run after script phases and would
 # discard the edit (see the note in project.yml).
-SHORT_VERSION=$(printf '%s' "$VERSION" | sed -E 's/^([0-9]+(\.[0-9]+){1,2}).*$/\1/')
-if ! [[ "$SHORT_VERSION" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]]; then
-  SHORT_VERSION=$(grep -E '^\s*MARKETING_VERSION:' project.yml | awk '{print $2}')
-fi
+SHORT_VERSION=$(tools/version.sh)
 # Monotonic and bookkeeping-free; strictly increasing per build.
 BUILD_NUMBER=$(date -u +%Y%m%d%H%M)
 echo "team:    $TEAM_ID"
