@@ -506,20 +506,36 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             return image
         }()
 
-        /// Trash glyph for the ⌥ Delete row. An SF Symbol as a TEMPLATE image
-        /// rather than the Unicode wastebasket (U+1F5D1): that codepoint
-        /// renders as a fixed multicolor emoji, while a template image is a
-        /// flat silhouette AppKit tints with the menu's label color — so it
-        /// follows light and dark mode automatically.
-        static let trash: NSImage? = {
-            let config = NSImage.SymbolConfiguration(pointSize: 12, weight: .regular)
-            guard let image = NSImage(systemSymbolName: "trash",
-                                      accessibilityDescription: "Delete")?
-                .withSymbolConfiguration(config)
-            else { return nil }
+        /// In front of a recording while ⌥, ⌘ or ⇧ is held. Template images,
+        /// so they follow light and dark mode and the highlight.
+        static let trash = rowSymbol("trash", "Delete")
+        static let magnifier = rowSymbol("magnifyingglass", "Reveal in Finder")
+
+        static let frames = rowSymbol("film", "Edit Frames")
+        /// No symbol says GIF, so this one is drawn: a small picture with the word in it.
+        static let gif: NSImage? = {
+            let image = NSImage(size: NSSize(width: 18, height: 13), flipped: false) { rect in
+                guard let context = NSGraphicsContext.current?.cgContext else { return false }
+                let line = CTLineCreateWithAttributedString(NSAttributedString(string: "GIF", attributes: [
+                    .font: NSFont.systemFont(ofSize: 7.5, weight: .heavy), .foregroundColor: NSColor.black]))
+                let ink = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+                NSColor.black.setStroke()
+                NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 2.5, yRadius: 2.5).stroke()
+                context.textPosition = CGPoint(x: rect.midX - ink.midX, y: rect.midY - ink.midY)
+                CTLineDraw(line, context)
+                return true
+            }
             image.isTemplate = true
+            image.accessibilityDescription = "Convert to GIF"
             return image
         }()
+
+        private static func rowSymbol(_ name: String, _ description: String) -> NSImage? {
+            let image = NSImage(systemSymbolName: name, accessibilityDescription: description)?
+                .withSymbolConfiguration(.init(pointSize: 12, weight: .regular))
+            image?.isTemplate = true
+            return image
+        }
 
         static let selecting: NSImage = {
             let config = NSImage.SymbolConfiguration(pointSize: 15, weight: .regular)
@@ -739,10 +755,10 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         }
     }
 
-    /// The four menu rows every listed recording gets: open, plus alternates
-    /// for ⌥ (Delete), ⌘ (Reveal in Finder) and ⇧ (Convert to GIF / Edit
-    /// Frames). The rows share an empty key equivalent, so AppKit pairs the
-    /// alternates by modifier mask.
+    /// The four menu rows every listed recording gets: open, plus alternates with
+    /// the same text and a symbol in front for ⌥ (delete), ⌘ (reveal in Finder) and
+    /// ⇧ (convert to GIF, or edit the frames of one). The rows share an empty key
+    /// equivalent, so AppKit pairs the alternates by modifier mask.
     /// All of them have two lines, so that nothing jumps under the pointer.
     private func addRecordingRows(_ recording: RecordingStore.Listed, ring: RingState?,
                                   to menu: NSMenu) {
@@ -750,19 +766,12 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         let date = RecordingDate.text(recording.date)
         let name = url.lastPathComponent
         let isGIF = url.pathExtension.lowercased() == "gif"
-        func title(_ details: RecordingDetails) -> NSAttributedString {
+        func title(_ details: RecordingDetails, isEnabled: Bool = true) -> NSAttributedString {
             MenuRow.title(details.summary(isGIF: isGIF, bytes: bytes, isRecovered: recording.isRecovered,
-                                          date: date), detail: name, mark: ring)
-        }
-        func row(_ what: String, _ action: Selector) -> NSMenuItem {
-            let row = item("", action: action)
-            row.attributedTitle = MenuRow.title(what, detail: name)
-            return row
+                                          date: date), detail: name, isEnabled: isEnabled,
+                          mark: isEnabled ? ring : nil)
         }
         let entry = item("", action: #selector(openRecording(_:)))
-        entry.attributedTitle = title(store.details(of: url, bytes: bytes))
-        // Recordings of earlier versions, and those only the folder knows.
-        store.measure(url, bytes: bytes) { [weak entry] in entry?.attributedTitle = title($0) }
         entry.toolTip = switch ring {
         case .continues: "The next recording of this kind and size goes on with this one."
         case .closed: "With the current settings the next recording is a new one."
@@ -772,34 +781,49 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         entry.keyEquivalentModifierMask = []
         menu.addItem(entry)
 
-        // ⌥ deletes. The trash glyph marks it out as the destructive row at a
-        // glance; permanent storage locations move the file to the Trash
+        // The same row with a symbol in front. It is in the column of the
+        // checkmarks: there the text stays where it is, and macOS 27 does not
+        // show an item's `image` in a menu that has a checkmark.
+        func variant(_ what: String, _ symbol: NSImage?, _ action: Selector) -> NSMenuItem {
+            let row = item("", action: action)
+            row.onStateImage = symbol
+            row.state = .on
+            row.toolTip = what
+            row.setAccessibilityLabel("\(what): \(name)")
+            return row
+        }
+        // ⌥ deletes. Permanent storage locations move the file to the Trash
         // rather than erasing it (RecordingStore.delete).
-        let delete = row("Delete", #selector(deleteRecording(_:)))
+        let delete = variant("Delete", Icons.trash, #selector(deleteRecording(_:)))
         delete.representedObject = url
         delete.isAlternate = true
         delete.keyEquivalentModifierMask = [.option]
-        delete.image = Icons.trash
         menu.addItem(delete)
 
         // ⌘ reveals instead of opening.
-        let reveal = row("Reveal in Finder", #selector(revealRecording(_:)))
+        let reveal = variant("Reveal in Finder", Icons.magnifier, #selector(revealRecording(_:)))
         reveal.representedObject = url
         reveal.isAlternate = true
         reveal.keyEquivalentModifierMask = [.command]
         menu.addItem(reveal)
 
-        // ⇧ carries the GIF actions, which moved off ⌥ to make room for Delete.
-        let convert = isGIF ? row("Edit Frames", #selector(editRecording(_:)))
-            : row("Convert to GIF", #selector(convertRecording(_:)))
+        // ⇧ carries the GIF actions. No converting while something is being recorded.
+        let convert = isGIF ? variant("Edit Frames", Icons.frames, #selector(editRecording(_:)))
+            : variant("Convert to GIF", Icons.gif, #selector(convertRecording(_:)))
         convert.representedObject = url
         convert.isAlternate = true
         convert.keyEquivalentModifierMask = [.shift]
-        if !isGIF, state.phase != .idle {
-            convert.isEnabled = false
-            convert.attributedTitle = MenuRow.title("Convert to GIF", detail: name, isEnabled: false)
-        }
+        convert.isEnabled = isGIF || state.phase == .idle
         menu.addItem(convert)
+
+        func show(_ details: RecordingDetails, in rows: [NSMenuItem?]) {
+            for row in rows { row?.attributedTitle = title(details, isEnabled: row?.isEnabled ?? true) }
+        }
+        show(store.details(of: url, bytes: bytes), in: [entry, delete, reveal, convert])
+        // Recordings of earlier versions, and those only the folder knows.
+        store.measure(url, bytes: bytes) { [weak entry, weak delete, weak reveal, weak convert] in
+            show($0, in: [entry, delete, reveal, convert])
+        }
     }
 
     /// One entry per mode — never more. Normally each opens its picker;

@@ -6,6 +6,10 @@ All notable changes to screc. Versions follow [semantic versioning](https://semv
 
 ### Added
 
+- Hold ⌥, ⌘ or ⇧ in the menu and the recordings keep their text: a symbol in
+  front shows that a click deletes the recording (trash can), reveals it in
+  Finder (magnifying glass), or converts it to a GIF (GIF; a film strip edits the
+  frames of one).
 - The menu shows the version, as in "About screc v1.1.163…". It counts up with
   every change.
 - **Keep only the last…**: a recording can run for as long as you like and keep
