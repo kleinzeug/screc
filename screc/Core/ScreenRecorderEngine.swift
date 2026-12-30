@@ -123,6 +123,7 @@ final class ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate, @u
     private var synthetic: SyntheticSource?
     /// Debug mode's screen stops changing after this many frames. Set before `start`.
     var syntheticFrameLimit: Int?
+    var syntheticRhythm: (moving: Int, still: Int)?
     #endif
 
     /// Space a recording leaves free on the disk beyond what turning its
@@ -502,6 +503,7 @@ final class ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate, @u
             frameLimit: syntheticFrameLimit, queue: sampleQueue,
             onFrame: { [weak self] in self?.ingestFrame($0, capturedAt: $1) },
             onAudio: { [weak self] in self?.ingestAudio($0, track: $1) })
+        source.rhythm = syntheticRhythm
         sampleQueue.sync { synthetic = source }
         source.start()
         startTimers()

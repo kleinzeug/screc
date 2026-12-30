@@ -78,6 +78,10 @@ final class LiveSession: @unchecked Sendable {
         var servers = RTCPeer.Servers()
         /// Hands the TURN server's credentials to every viewer.
         var sharesTURN = false
+        /// Asks the router to let viewers in.
+        var opensRouter = true
+        /// Instead of asking it. For tests.
+        var routerSays: RouterPort.Answer?
         /// Instead of the built-in table. For tests.
         var relays: [String]?
         var relayTiming = RelayPool.Timing()
@@ -86,6 +90,8 @@ final class LiveSession: @unchecked Sendable {
 
     /// Gathering addresses may never finish when a server does not answer.
     private static let gatheringTime = 2.0
+    /// Routers that can open a port answer well within this.
+    private static let routerTime = 1.5
     /// Encoder and tap outlive the last viewer by this, for a reload.
     private static let lingerTime = 5.0
     private static let slowKeyframeInterval = 5.0
@@ -129,6 +135,8 @@ final class LiveSession: @unchecked Sendable {
     private var isHeld = false
     private var held: Set<LiveProtocol.Visitor> = []
     private var numbers: [LiveProtocol.Visitor: Int] = [:]
+    /// It has refused during this recording, or not said anything: nobody waits for it again.
+    private var isRouterDeaf = false
     private var isEnded = false
     private var relays = 0
     private var ticker: DispatchSourceTimer?
@@ -138,6 +146,13 @@ final class LiveSession: @unchecked Sendable {
         let connection: RTCPeer
         let visitor: LiveProtocol.Visitor
         var hasOffered = false
+        var isGathered = false
+        /// Open for as long as the connection lasts.
+        var router: RouterPort?
+        var routerAnswer: RouterPort.Answer?
+        /// For the log, should they never connect.
+        var isConnected = false
+        var ours = "", theirs = "no answer"
         /// The tracks can be used. That comes before the connection is complete, and a
         /// visitor's program could leave it at that.
         var hasTracks = false
@@ -312,6 +327,7 @@ final class LiveSession: @unchecked Sendable {
             case .createPeer(let id, let visitor):
                 connect(id, visitor)
             case .acceptAnswer(let id, let sdp):
+                peers[id]?.theirs = LiveCandidates.kinds(in: sdp)
                 if peers[id]?.connection.accept(answer: sdp) == false { drop(id) }
             case .closePeer(let id, let reason):
                 close(id, reason)
@@ -483,7 +499,36 @@ final class LiveSession: @unchecked Sendable {
     private func offer(_ id: LiveProtocol.PeerID) {
         guard let peer = peers[id], !peer.hasOffered, let offer = peer.connection.offer else { return }
         peer.hasOffered = true
-        run(rules.offerReady(id, sdp: offer, at: Self.uptime))
+        var sdp = offer
+        if case .open(let address) = peer.routerAnswer { sdp = LiveCandidates.adding(address, to: offer) }
+        peer.ours = LiveCandidates.kinds(in: offer)
+        run(rules.offerReady(id, sdp: sdp, at: Self.uptime))
+    }
+
+    /// The offer goes out once, so it waits a moment for what the router says.
+    private func openRouter(_ port: UInt16, for id: LiveProtocol.PeerID) {
+        if let answer = configuration.routerSays { return routerSays(answer, id) }
+        guard configuration.opensRouter, let peer = peers[id], peer.router == nil else { return }
+        peer.router = RouterPort(port: port, queue: queue) { [weak self] in self?.routerSays($0, id) }
+        if peer.router == nil { routerSays(.refused(0), id) }
+        queue.asyncAfter(deadline: .now() + Self.routerTime) { [weak self] in
+            guard let self, let peer = peers[id], peer.routerAnswer == nil else { return }
+            isRouterDeaf = true
+            if peer.isGathered { offer(id) }
+        }
+    }
+
+    private func routerSays(_ answer: RouterPort.Answer, _ id: LiveProtocol.PeerID) {
+        guard let peer = peers[id] else { return }
+        if peer.routerAnswer != answer {
+            switch answer {
+            case .open: Log.live.info("the router opened a port")
+            case .refused(let error): Log.live.info("the router opens no port (\(error, privacy: .public))")
+            }
+        }
+        peer.routerAnswer = answer
+        if case .open = answer { isRouterDeaf = false } else { isRouterDeaf = true }
+        if peer.isGathered { offer(id) }
     }
 
     private func handle(_ event: RTCPeer.Event, from id: LiveProtocol.PeerID) {
@@ -491,8 +536,12 @@ final class LiveSession: @unchecked Sendable {
         let now = Self.uptime
         switch event {
         case .gathered:
-            offer(id)
+            peer.isGathered = true
+            if peer.router == nil || peer.routerAnswer != nil || isRouterDeaf { offer(id) }
+        case .port(let port):
+            openRouter(port, for: id)
         case .connected:
+            peer.isConnected = true
             run(rules.peerConnected(id, at: now))
             peer.address = peer.connection.viewerAddress
             peer.isRelayed = peer.connection.route?.contains("relay") == true
@@ -582,6 +631,14 @@ final class LiveSession: @unchecked Sendable {
 
     private func remove(_ id: LiveProtocol.PeerID) -> Peer? {
         guard let peer = peers.removeValue(forKey: id) else { return nil }
+        if !peer.isConnected, peer.hasOffered {
+            let router = switch peer.routerAnswer {
+            case .open: "open"
+            case .refused: "refuses"
+            case nil: peer.router == nil ? "not asked" : "silent"
+            }
+            Log.live.notice("a viewer could not connect: this Mac \(peer.ours, privacy: .public); viewer \(peer.theirs, privacy: .public); router \(router, privacy: .public)")
+        }
         rates.leave(id, at: Self.uptime)
         applyRates()
         stopMediaIfUnwatched()

@@ -341,7 +341,7 @@ export class Player {
     if (!now) return;
     this.#session.report({ congested: now.congested, loss: +now.loss.toFixed(3), freezes: now.freezes, rtt: now.roundTrip, delay: now.delay });
     if (!document.hidden && !this.isHostPaused && this.#playback) {
-      this.#playback.wantsQuality = this.#patience.note(now.freezes);
+      this.#playback.wantsQuality = this.#patience.note(now.stalls);
     }
     if ($('menu').hidden) return;
     $('d-size').textContent = now.width ? `${now.width} × ${now.height}, ${now.frames} fps` : '–';

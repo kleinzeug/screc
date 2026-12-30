@@ -16,7 +16,7 @@ struct LiveSettingsSection: View {
         Section("Broadcast") {
             Toggle("Let people watch recordings live", isOn: Binding(
                 get: { live.isEnabled }, set: { live.setEnabled($0) }))
-            caption("While you record, people with a link can watch in their browser. Picture and sound go directly from this Mac to them, so everyone who gets in learns your internet address. Public relay servers and a server of Cloudflare help to connect: they see your internet address, but not what you stream. Without a recording screc connects to nothing.")
+            caption("While you record, people with a link can watch in their browser. Picture and sound go directly from this Mac to them, so everyone who gets in learns your internet address. Public relay servers and a server of Cloudflare help to connect: they see your internet address, but not what you stream. If your router allows it, screc opens a port there for each viewer, for as long as they watch. Without a recording screc connects to nothing.")
             if live.isEnabled {
                 link
                 BroadcastNameRow()

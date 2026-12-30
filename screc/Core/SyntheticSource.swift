@@ -19,6 +19,9 @@ final class SyntheticSource: @unchecked Sendable {
     private let queue: DispatchQueue
     private let onFrame: (CVPixelBuffer, CMTime) -> Void
     private let onAudio: (CMSampleBuffer, FootageTrack) -> Void
+    /// Moves for so many frames, then stands still for so many, over and over: like a
+    /// screen somebody works on.
+    var rhythm: (moving: Int, still: Int)?
     private var ticker: DispatchSourceTimer?
     private var pool: CVPixelBufferPool?
     private var origin = CMTime.zero
@@ -59,7 +62,8 @@ final class SyntheticSource: @unchecked Sendable {
 
     private func tick() {
         let now = CMClockGetTime(CMClockGetHostTimeClock())
-        if frame < frameLimit ?? .max,
+        let isStill = rhythm.map { frame % ($0.moving + $0.still) >= $0.moving } ?? false
+        if !isStill, frame < frameLimit ?? .max,
            let pixels = Self.makeFrame(number: frame, width: width, height: height, pool: &pool) {
             onFrame(pixels, now)
         }

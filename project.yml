@@ -145,6 +145,7 @@ targets:
       - path: screc/Live/RelayPool.swift
       - path: screc/Live/RTCPeer.swift
       - path: screc/Live/LiveStills.swift
+      - path: screc/Live/RouterPort.swift
       - path: screc/Live/LiveStore.swift
       - path: screc/Live/LiveName.swift
       - path: screc/Live/LiveSession.swift

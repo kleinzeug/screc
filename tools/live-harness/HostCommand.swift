@@ -10,6 +10,7 @@ import Foundation
 /// Options:
 ///   --relays <url,…>       instead of the built-in table
 ///   --frames <n>           the picture stands still after n frames
+///   --rhythm <n>:<m>       moves for n frames, then stands still for m, over and over
 ///   --bitrate <kbit/s>     default 4000
 ///   --viewers <n>          viewer limit, default 5
 ///   --clock <seconds>      sets the clock used for events wrong by this much
@@ -19,6 +20,8 @@ import Foundation
 ///                          it needs several Mbit/s even at the worst quality
 ///   --keys <file>          of the permanent link; made if missing, so that a link outlives this
 ///   --no-stills            no blurred preview before somebody is let in
+///   --router               asks the real router for a port
+///   --router-says <host:port>  as if it had opened this one
 ///   --silent               a recording without sound
 ///   --beeps                sound only in the first 200 ms of each second
 /// "test-<id>-<name>-<anything>" is a valid Discord login here, anything else is not.
@@ -50,6 +53,9 @@ enum HostCommand {
         let engine = ScreenRecorderEngine(target: .synthetic(CGSize(width: 640, height: 360)),
                                           config: config, session: footage)
         engine.syntheticFrameLimit = option("frames").flatMap(Int.init)
+        if let parts = option("rhythm")?.split(separator: ":").compactMap({ Int($0) }), parts.count == 2 {
+            engine.syntheticRhythm = (parts[0], parts[1])
+        }
         let source = ObservedSource(engine, beeps: options.contains("--beeps"),
                                     isSilent: options.contains("--silent"),
                                     noise: option("noise").flatMap(Double.init) ?? 0.1)
@@ -74,7 +80,8 @@ enum HostCommand {
                 format: .init(fps: config.maxFPS, bitrate: config.encodedVideoBitrate,
                               gains: options.contains("--silent") ? [:] : [.systemAudio: 1, .microphone: 0.5],
                               audioChannels: config.audioChannels),
-                servers: servers,
+                servers: servers, opensRouter: options.contains("--router"),
+                routerSays: address("router-says").map { .open(.init(host: $0.host, port: $0.port)) },
                 relays: option("relays")?.split(separator: ",").map(String.init),
                 now: { Date().addingTimeInterval(offset) }),
             onRenamed: { emit(["event": "renamed", "name": $0.name]) },

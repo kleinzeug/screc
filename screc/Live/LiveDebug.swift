@@ -22,6 +22,7 @@ enum LiveDebug {
         if let address = defaults.string(forKey: "liveBind") {
             configuration.servers.bindAddress = address
             configuration.servers.stunHost = nil
+            configuration.opensRouter = false
         }
     }
 

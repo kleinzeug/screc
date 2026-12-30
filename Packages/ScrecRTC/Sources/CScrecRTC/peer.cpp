@@ -5,6 +5,7 @@
 #include "rtc/rtc.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <memory>
@@ -117,6 +118,14 @@ struct srtc_peer {
         connection->onStateChange([sink = sink](rtc::PeerConnection::State state) {
             sink->emit(SRTC_EVENT_STATE, static_cast<int64_t>(state));
         });
+        // All of a connection's addresses share one socket.
+        connection->onLocalCandidate(
+            [sink = sink, isKnown = std::make_shared<std::atomic<bool>>(false)](rtc::Candidate candidate) {
+                if (candidate.type() != rtc::Candidate::Type::Host) return;
+                candidate.resolve(rtc::Candidate::ResolveMode::Simple);
+                const auto port = candidate.port();
+                if (port && !isKnown->exchange(true)) sink->emit(SRTC_EVENT_PORT, *port);
+            });
         connection->onGatheringStateChange(
             [sink = sink](rtc::PeerConnection::GatheringState state) {
                 if (state == rtc::PeerConnection::GatheringState::Complete)

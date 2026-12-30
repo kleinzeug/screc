@@ -41,6 +41,8 @@ typedef enum {
     SRTC_EVENT_ESTIMATE = 6,
     /// `value` is the share of video packets lost since the last report, of 256.
     SRTC_EVENT_LOSS = 7,
+    /// `value` is the UDP port on this Mac. Once, before SRTC_EVENT_GATHERED.
+    SRTC_EVENT_PORT = 8,
 } srtc_event;
 
 typedef enum {

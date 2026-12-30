@@ -9,6 +9,8 @@ final class RTCPeer: @unchecked Sendable {
         /// Failed or closed for good.
         case gone
         case gathered
+        /// The UDP port on this Mac, before `gathered`.
+        case port(UInt16)
         case videoOpen
         case channelOpen
         case keyframeRequest
@@ -207,6 +209,9 @@ private extension RTCPeer.Event {
             default: return nil
             }
         case SRTC_EVENT_GATHERED: self = .gathered
+        case SRTC_EVENT_PORT:
+            guard let port = UInt16(exactly: value) else { return nil }
+            self = .port(port)
         case SRTC_EVENT_VIDEO_OPEN: self = .videoOpen
         case SRTC_EVENT_CHANNEL_OPEN: self = .channelOpen
         case SRTC_EVENT_KEYFRAME_REQUEST: self = .keyframeRequest

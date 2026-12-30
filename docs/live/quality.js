@@ -95,6 +95,7 @@ export class Meter {
   #last = null;
   #lossy = 0;
   #quickest = Infinity;
+  #troubled = -Infinity;
 
   async read(peer) {
     const now = { time: performance.now(), video: {}, pair: {}, types: {} };
@@ -115,6 +116,10 @@ export class Meter {
     const buffered = shown ? 1000 * since('jitterBufferDelay') / shown : null;
     const loss = received + lost ? lost / (received + lost) : 0;
     const freezes = since('freezeCount');
+    // A screen that stops moving looks like a freeze to browsers: the Mac then sends a picture
+    // a second. One is the line's fault only if something was lost or late around that time.
+    if (lost || since('nackCount') || now.video.jitter > 0.03 || roundTrip > 2 * this.#quickest + 100) this.#troubled = now.time;
+    const stalls = now.time - this.#troubled < 3000 ? freezes : 0;
     if (roundTrip) this.#quickest = Math.min(this.#quickest, roundTrip);
     this.#lossy = loss > 0.1 ? this.#lossy + 1 : 0;
     // For browsers that do not estimate bandwidth themselves. A freeze alone can have
@@ -125,7 +130,7 @@ export class Meter {
       frames: Math.round(since('framesDecoded') / time),
       bitrate: 8 * since('bytesReceived') / time,
       delay: buffered === null ? null : Math.round(roundTrip / 2 + buffered),
-      loss, freezes, roundTrip: Math.round(roundTrip), congested,
+      loss, freezes, stalls, roundTrip: Math.round(roundTrip), congested,
       isRelayed: [now.types[now.pair.localCandidateId], now.types[now.pair.remoteCandidateId]].includes('relay'),
     };
   }

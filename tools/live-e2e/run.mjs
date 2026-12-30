@@ -832,6 +832,42 @@ const appSuite = {
 
 // The real page with LiveHarness as the Mac, for what depends on both.
 const joint = {
+  async 'an address from the router is offered, and nothing waits for a router'() {
+    const { relay, link } = await scene(['--router-says', '203.0.113.5:4000']);
+    const view = await visit(relay, link);
+    await view.is('live', 15);
+    const offered = await view.evaluate("peers.at(-1).remoteDescription.sdp.split('\\r\\n').filter(l => l.startsWith('a=candidate')).join('\\n')");
+    check('the browser takes it', / 203\.0\.113\.5 4000 typ srflx/.test(offered) && await view.moves(), offered.split('\n').length + ' addresses');
+    await cleanUp();
+    // Whatever the real one here says.
+    const real = await scene(['--router']);
+    const began = performance.now();
+    const second = await visit(real.relay, real.link);
+    await second.is('live', 15);
+    check('plays soon with a router that may not answer', performance.now() - began < 6000, `${Math.round(performance.now() - began)} ms`);
+  },
+
+  // Between the bursts the Mac sends a picture a second. Chrome calls that a freeze.
+  async 'a screen that moves and stands still is no shaky connection'() {
+    const { relay, link } = await scene(['--rhythm', '60:60']);
+    const view = await visit(relay, link);
+    await view.is('live', 15);
+    const read = () => view.evaluate(`(async () => { const all = [...(await peers.at(-1).getStats()).values()], of = kind => all.find(s => s.type === 'inbound-rtp' && s.kind === kind);
+      const v = of('video'), a = of('audio'), target = peers.at(-1).getReceivers().find(r => r.track.kind === 'audio').jitterBufferTarget;
+      return { freezes: v.freezeCount, jitter: v.jitter, lost: v.packetsLost, nacks: v.nackCount, target, vd: v.jitterBufferDelay, vn: v.jitterBufferEmittedCount, ad: a.jitterBufferDelay, an: a.jitterBufferEmittedCount }; })()`);
+    check('asks for its own address', await view.evaluate("peers.at(-1).wanted.iceServers.some(s => s.urls === 'stun:stun.cloudflare.com:3478')"));
+    let last = await read(), now, picture, sound;
+    for (let n = 0; n < 6; n++) {
+      await sleep(4);
+      now = await read();
+      picture = Math.round(1000 * (now.vd - last.vd) / (now.vn - last.vn)); sound = Math.round(1000 * (now.ad - last.ad) / (now.an - last.an));
+      console.log(`     ${JSON.stringify({ freezes: now.freezes, jitter: now.jitter, lost: now.lost, nacks: now.nacks, target: now.target, picture, sound })}`);
+      last = now;
+    }
+    check('Chrome counts freezes', now.freezes >= 2, `${now.freezes}`);
+    check('but nothing is buffered for it', now.target === 0 && picture < 300 && sound < 300, `picture ${picture} ms, sound ${sound} ms`);
+  },
+
   async 'a name instead of the link'() {
     const { relay, host } = await scene();
     host.admits = false;

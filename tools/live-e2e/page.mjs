@@ -11,7 +11,10 @@ const shots = process.env.LIVE_SHOTS;
 
 export function pageSuites({ browser, scratch, chrome, open, check, until, sleep, cleanUp }) {
   const spy = `window.peers = [];
-    window.RTCPeerConnection = class extends RTCPeerConnection { constructor(...a) { super(...a); peers.push(this); } };`;
+    window.RTCPeerConnection = class extends RTCPeerConnection { constructor(config, ...a) {
+        // Tests stay on this Mac.
+        super({ ...config, iceServers: config?.iceServers?.filter(({ urls }) => !String(urls).includes('cloudflare')) }, ...a);
+        this.wanted = config; peers.push(this); } };`;
 
   async function visit(relay, link, { visitor, script = '', to = browser(), path = '/live/index.html' } = {}) {
     const page = await to.open('about:blank', { visitor: visitor ?? await to.visitor(), script: spy + script });
@@ -612,17 +615,20 @@ export function pageSuites({ browser, scratch, chrome, open, check, until, sleep
     },
 
     async 'a shaky connection'() {
-      const { view } = await watching({}, { script: `window.stuck = 0; const { getStats } = RTCPeerConnection.prototype;
+      const { view } = await watching({}, { script: `window.stuck = window.missing = 0; const { getStats } = RTCPeerConnection.prototype;
         RTCPeerConnection.prototype.getStats = async function () { const all = new Map(await getStats.call(this));
-          for (const [id, s] of all) if (s.type === 'inbound-rtp' && s.kind === 'video') all.set(id, { ...s, freezeCount: (s.freezeCount ?? 0) + stuck });
+          for (const [id, s] of all) if (s.type === 'inbound-rtp' && s.kind === 'video') all.set(id, { ...s, freezeCount: (s.freezeCount ?? 0) + stuck, nackCount: (s.nackCount ?? 0) + missing });
           return all; };` });
       const target = kind => view.evaluate(`peers.at(-1).getReceivers().find(r => r.track.kind === '${kind}').jitterBufferTarget`);
       await sleep(3);
       check('no buffer, whatever an older app says', await target('audio') === 0 && !await view.sees('#quality'));
-      await view.evaluate('stuck++');
+      await view.evaluate('stuck += 3');
+      await sleep(4);
+      check('stuck, but nothing was missing: none', await target('audio') === 0);
+      await view.evaluate('stuck++, missing++');
       await sleep(3);
       check('stuck once: none', await target('audio') === 0);
-      await view.evaluate('stuck++');
+      await view.evaluate('stuck++, missing++');
       check('twice: 3 s', !!await until(async () => await target('audio') === 3000, 5));
       const seen = await view.evaluate(`(async () => { const all = []; let last;
         for (const end = performance.now() + 90000; performance.now() < end; await new Promise(r => setTimeout(r, 500))) {

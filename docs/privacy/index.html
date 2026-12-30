@@ -106,8 +106,10 @@
     encrypted, on the relays, so that screc.app/live/ with your name leads to your link.
     Anyone who knows or guesses the name finds the link, and still has to ask you.</li>
     <li><strong>Cloudflare</strong> runs the STUN server (stun.cloudflare.com) that
-    tells your Mac its own address on the internet. It is asked when somebody is
-    let in, sees that address, and learns nothing about the recording.</li>
+    tells your Mac and the viewer's browser their own addresses on the internet. It is
+    asked when somebody is let in, sees those addresses, and learns nothing about the
+    recording. screc also asks your own router to open a port for each viewer, and closes
+    it when they leave.</li>
     <li><strong>A TURN server</strong>, only if you enter one in Settings. It passes
     on the encrypted stream when a direct connection is impossible, and sees the
     addresses of both sides, but not the content. If you let viewers use it too,

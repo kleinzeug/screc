@@ -31,7 +31,7 @@ const screens = {
     title: 'The recording has ended',
     text: () => link.kind === 'permanent' ? 'The next one starts here by itself.' : 'This link was for that recording only.',
   },
-  removed: { title: 'You were removed', text: 'The person recording has ended your access.' },
+  removed: { title: 'You were disconnected', text: 'The person recording has ended your access.' },
   denied: { title: 'Not let in', text: 'The person recording did not allow you to watch.' },
   replaced: { title: 'Playing somewhere else', text: 'You opened this link again in another tab or window.', action: 'Watch here' },
   blocked: {

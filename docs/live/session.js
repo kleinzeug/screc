@@ -19,6 +19,9 @@ const answerTime = 5 * seconds;        // the answer may have got lost
 const maxSeen = 500;
 const slowdownTime = 3.2 * seconds;    // the Mac takes one hello per 3 s
 const gatheringTime = 2 * seconds;
+// Both ends have to know their own address on the internet: the Mac's router lets a viewer in
+// only once the Mac has sent something to the viewer's. The Mac asks the same server.
+const addressServers = [{ urls: 'stun:stun.cloudflare.com:3478' }];
 // The Mac forgets whoever is silent for 90 s at the door, or for 150 s waiting.
 const reminder = { door: 45 * seconds, waiting: 30 * seconds, offline: 60 * seconds, full: 30 * seconds, unreachable: 60 * seconds };
 // States only the visitor can leave.
@@ -303,7 +306,7 @@ export class Session {
     const answer = this.#answer = { nonce: hn, wire: null };
     if (this.state !== 'reconnecting') this.#set('connecting');
     const id = this.#id;
-    const peer = this.peer = new RTCPeerConnection({ iceServers: Array.isArray(ice) ? ice : [] });
+    const peer = this.peer = new RTCPeerConnection({ iceServers: [...addressServers, ...(Array.isArray(ice) ? ice : [])] });
     this.#next(answerTime, () => this.#stillNot(peer));
     this.#watchdog = setTimeout(() => this.#finish('blocked'), directTime);
     peer.onconnectionstatechange = () => { if (peer === this.peer) this.#changed(peer); };
