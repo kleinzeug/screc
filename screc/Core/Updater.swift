@@ -331,7 +331,7 @@ final class Updater {
         }
         #endif
         NSApp.activate()
-        let alert = NSAlert()
+        let alert = NSAlert.screc()
         alert.messageText = title
         alert.informativeText = text
         for button in buttons { alert.addButton(withTitle: button) }

@@ -84,7 +84,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
                 self?.presentGIFEditor(document: document, url: url)
             } catch {
                 NSApp.activate()
-                let alert = NSAlert()
+                let alert = NSAlert.screc()
                 alert.messageText = "Couldn't open GIF"
                 alert.informativeText = error.localizedDescription
                 alert.runModal()

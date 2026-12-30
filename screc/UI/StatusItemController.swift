@@ -1091,7 +1091,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         let bytes = affected.reduce(0) { $0 + $1.bytes }
         if toTrash, count > 0 {
             let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
-            let alert = NSAlert()
+            let alert = NSAlert.screc()
             alert.messageText = count == 1
                 ? "Move 1 recording to the Trash?"
                 : "Move \(count) recordings to the Trash?"

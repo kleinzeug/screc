@@ -6,6 +6,10 @@ All notable changes to screc. Versions follow [semantic versioning](https://semv
 
 ### Added
 
+- **A new icon**: the menu bar with ● REC in it, above a desktop. On macOS 26 and
+  later it has a dark version, too, for those who chose Dark under System
+  Settings › Appearance › Icon & widget style. screc's own dialogs follow dark mode
+  either way.
 - Hold ⌥, ⌘ or ⇧ in the menu and the recordings keep their text: a symbol in
   front shows that a click deletes the recording (trash can), reveals it in
   Finder (magnifying glass), or converts it to a GIF (GIF; a film strip edits the

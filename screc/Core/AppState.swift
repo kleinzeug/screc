@@ -1374,7 +1374,7 @@ final class AppState: ObservableObject {
     /// The two-track original is kept — still fully playable in QuickTime.
     private func presentMixdownFailure(_ error: Error) {
         NSApp.activate()
-        let alert = NSAlert()
+        let alert = NSAlert.screc()
         alert.messageText = "Microphone mix-down failed"
         alert.informativeText = error.localizedDescription
             + "\n\nThe recording was kept with the microphone on a second "
@@ -1410,7 +1410,7 @@ final class AppState: ObservableObject {
     private func confirmLargeGIF(frameEstimate: Int, cancelTitle: String) -> Bool {
         guard frameEstimate > Self.gifFrameWarningThreshold else { return true }
         NSApp.activate()
-        let alert = NSAlert()
+        let alert = NSAlert.screc()
         alert.messageText = "Convert a long recording to GIF?"
         alert.informativeText = "This is up to \(frameEstimate) GIF frames. The conversion "
             + "holds every frame in memory, can take a while, and the file will be "
@@ -1426,7 +1426,7 @@ final class AppState: ObservableObject {
 
     private func present(_ message: RecordingOutcome.Message) {
         NSApp.activate()
-        let alert = NSAlert()
+        let alert = NSAlert.screc()
         alert.messageText = message.title
         alert.informativeText = message.text
         alert.runModal()

@@ -1,0 +1,105 @@
+{
+  "fill": {
+    "solid": "srgb:0.24706,0.49804,0.87843,1.00000"
+  },
+  "groups": [
+    {
+      "name": "rec",
+      "layers": [
+        {
+          "name": "rec",
+          "glass": false,
+          "image-name-specializations": [
+            {
+              "value": "rec-light.svg"
+            },
+            {
+              "appearance": "dark",
+              "value": "rec-dark.svg"
+            },
+            {
+              "appearance": "tinted",
+              "value": "rec-tinted.svg"
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "none",
+        "opacity": 0
+      },
+      "specular": false,
+      "translucency": {
+        "enabled": false,
+        "value": 0
+      }
+    },
+    {
+      "name": "bar",
+      "layers": [
+        {
+          "name": "bar",
+          "glass": false,
+          "image-name-specializations": [
+            {
+              "value": "bar-light.svg"
+            },
+            {
+              "appearance": "dark",
+              "value": "bar-dark.svg"
+            },
+            {
+              "appearance": "tinted",
+              "value": "bar-tinted.svg"
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "none",
+        "opacity": 0
+      },
+      "specular": false,
+      "translucency": {
+        "enabled": false,
+        "value": 0
+      }
+    },
+    {
+      "name": "desktop",
+      "layers": [
+        {
+          "name": "desktop",
+          "glass": false,
+          "image-name-specializations": [
+            {
+              "value": "desktop-light.svg"
+            },
+            {
+              "appearance": "dark",
+              "value": "desktop-dark.svg"
+            },
+            {
+              "appearance": "tinted",
+              "value": "desktop-tinted.svg"
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "none",
+        "opacity": 0
+      },
+      "specular": false,
+      "translucency": {
+        "enabled": false,
+        "value": 0
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "macOS"
+    ]
+  }
+}
