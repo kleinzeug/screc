@@ -9,6 +9,10 @@ DEVELOPMENT_TEAM =
 // every xcconfig.
 CODE_SIGN_ENTITLEMENTS = Config/screc-dev.entitlements
 
+// Copies built from source can update themselves (screc/Core/Updater.swift).
+// Not in appstore.xcconfig: there the App Store does it, and allows nothing else.
+SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) SELF_UPDATE
+
 // Optional include (note the "?"): silently skipped when absent. Put your
 // own DEVELOPMENT_TEAM in Config/local.xcconfig — it is gitignored, and
 // values here override the defaults above.

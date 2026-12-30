@@ -6,6 +6,7 @@
 <title>Privacy — screc</title>
 <meta name="description" content="The developer of screc receives nothing. Live streaming and AI agents are optional and off by default; this page says who sees what when you use them.">
 <link rel="canonical" href="https://screc.app/privacy">
+<link rel="icon" href="/live/icon.svg">
 <meta name="robots" content="index,follow">
 <style>
   :root {
@@ -51,11 +52,12 @@
   <a class="brand" href="/"><span class="dot">●</span> screc</a>
 
   <h1>Privacy</h1>
-  <p class="sub">Last updated 29 December 2026</p>
+  <p class="sub">Last updated 30 December 2026</p>
 
   <p class="lede">The developer of screc receives nothing from you: no analytics,
   no crash reports, no account, no telemetry. Unless you switch on one of the two
-  optional features below, screc makes no network connections at all.</p>
+  optional features below, screc from the Mac App Store makes no network connections
+  at all. A copy built from source <a href="#updates">looks for updates</a>.</p>
 
   <h2>What screc does with your recordings</h2>
   <p>Recordings are written to the location you choose — a temporary folder that
@@ -179,9 +181,19 @@
   <p>Each of these is granted by you in System Settings and can be revoked there
   at any time.</p>
 
+  <h2 id="updates">Updates, only in copies built from source</h2>
+  <p>A copy you or somebody else built from the public source code asks GitHub once a
+  day, and when you choose Check for Update, whether there is a newer version. GitHub
+  sees your internet address then, as with any visit, and that somebody fetches the
+  source code of screc; nothing about you or your recordings is sent. If you choose
+  to update, screc downloads the source code and the libraries it needs from GitHub and
+  builds itself on your Mac. The version from the Mac App Store contains none of
+  this: there the App Store does it.</p>
+
   <h2>Third parties</h2>
   <p>screc bundles no analytics or advertising libraries, and sells or gives data to
-  nobody. With both optional features off, no third party is involved. With them on,
+  nobody. With both optional features off, no third party is involved, except GitHub for
+  the updates of copies built from source. With them on,
   they are the ones named above: the relays, Cloudflare and, if you enter one, your
   TURN server for live streaming; the provider of the tool you connect for AI
   agents.</p>
@@ -202,8 +214,9 @@
 
   <h2>Changes</h2>
   <p>The version of 21 August 2026 said that screc makes no network requests at all.
-  That is still so as long as live streaming and AI agents are switched off; both
-  came later, and this page was extended for them. Further changes will appear here
+  In the version from the Mac App Store that is still so as long as live streaming and
+  AI agents are switched off; both came later, and this page was extended for them. On
+  30 December 2026 the updates of copies built from source were added. Further changes will appear here
   with a new date. Any release that begins collecting data, which is not planned,
   would say so in its release notes.</p>
 

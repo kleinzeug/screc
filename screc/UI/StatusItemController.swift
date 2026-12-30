@@ -685,7 +685,9 @@ final class StatusItemController: NSObject, NSMenuDelegate {
                               action: #selector(openOnboarding)))
         }
         addSettings(to: menu)
-        menu.addItem(.separator())
+        #if SELF_UPDATE
+        addUpdate(to: menu)
+        #endif
         menu.addItem(item("About screc v\(BuildFlavor.version)…", action: #selector(openAbout)))
         menu.addItem(.separator())
         // Quitting mid-recording is safe (the app delegate finalizes the file
@@ -954,6 +956,31 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     private static func screenLabel(for displayID: CGDirectDisplayID) -> String {
         NSScreen.screens.first { $0.displayID == displayID }?.localizedName ?? "Display"
     }
+
+    #if SELF_UPDATE
+    var updater: Updater?
+
+    private func addUpdate(to menu: NSMenu) {
+        guard let updater else { return }
+        let (title, action): (String, Selector?) = switch updater.state {
+        case .checking: ("Checking for Update…", nil)
+        case .building(let version): ("Updating screc to version \(version)…", nil)
+        case .waiting(let version): ("Version \(version) starts when you are done", nil)
+        case .idle: updater.available.map { ("Update screc to version \($0.version)", #selector(update)) }
+            ?? ("Check for Update…", #selector(checkForUpdate))
+        }
+        let row = item(title, action: action)
+        row.isEnabled = action != nil
+        menu.addItem(row)
+    }
+
+    @objc private func checkForUpdate() { Task { await updater?.check(asked: true) } }
+
+    @objc private func update() {
+        guard let updater, let release = updater.available else { return }
+        Task { await updater.update(to: release) }
+    }
+    #endif
 
     /// The last few output configurations, most recent first, so moving
     /// between (say) Medium MP4 and a GIF preset does not mean a round trip

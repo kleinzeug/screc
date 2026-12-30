@@ -65,6 +65,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var inputOverlayController: InputOverlayController!
     private var agents: AgentController!
     private var live: LiveController!
+    #if SELF_UPDATE
+    private let updater = Updater()
+    #endif
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -116,7 +119,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !onboarded || !permissions.granted {
             windowManager.showOnboarding()
         }
+        #if SELF_UPDATE
+        updater.isIdle = { [weak self] in self?.state.phase == .idle }
+        statusItemController.updater = updater
+        updater.start()
+        #endif
     }
+
+    #if SELF_UPDATE
+    func applicationWillTerminate(_ notification: Notification) { updater.quit() }
+    #endif
 
     /// While a recording runs, any of the four shortcuts stops it — the same
     /// toggle behavior as clicking the status item.

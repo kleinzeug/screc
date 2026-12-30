@@ -10,6 +10,10 @@ All notable changes to screc. Versions follow [semantic versioning](https://semv
   front shows that a click deletes the recording (trash can), reveals it in
   Finder (magnifying glass), or converts it to a GIF (GIF; a film strip edits the
   frames of one).
+- **Updates for copies built from source**: *Check for Update…* in the menu, and a
+  look at GitHub once a day. *Update screc to version …* builds the new version on
+  your Mac and puts it in place of the old one. The App Store version has no such
+  entry: the App Store updates it.
 - The menu shows the version, as in "About screc v1.1.163…". It counts up with
   every change.
 - **Keep only the last…**: a recording can run for as long as you like and keep

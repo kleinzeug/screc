@@ -137,3 +137,16 @@ xcrun notarytool log <submission-id> --keychain-profile notarization
 **Gatekeeper still warns after stapling** — the quarantine attribute on your
 local copy is stale. Test the way a downloader would: unzip a fresh copy in
 a different directory, or `xattr -d com.apple.quarantine`.
+
+## Copies built from source
+
+They update themselves (`screc/Core/Updater.swift`) to the last commit on `main` that
+touches `screc`, `Packages`, `Config` or `project.yml`. So **a push of such a change is a
+release** for everybody with such a copy: they are offered it within a day. They run
+`tools/build-app.sh` of the new version, whose result must stay at
+`DERIVED/Build/Products/Release/screc.app`. The App Store configuration is built without
+`SELF_UPDATE` and contains no trace of it:
+
+```sh
+find screc.app/Contents/MacOS -type f -exec strings -a {} + | grep -c update.noindex   # 0
+```

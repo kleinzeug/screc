@@ -133,6 +133,15 @@ Two dependencies resolve automatically via Swift Package Manager on first build:
 libraries for live streaming are in the repository, under `Packages/ScrecRTC`.
 [THIRD-PARTY.md](THIRD-PARTY.md) lists everything with its licence.
 
+### Updating
+
+A copy built from source looks for a newer version on GitHub once a day, or when you
+choose *Check for Update…* in the menu. The entry then reads *Update screc to version
+…*: it builds that version on your Mac (with Xcode and XcodeGen, some minutes), signs it
+as your copy is signed, puts it in the same place and restarts. If the new one does not
+start, the old one comes back. Nothing is replaced during a recording. The App Store
+version contains none of this; there the App Store updates it.
+
 ### First run: screen-recording permission
 
 macOS gates screen capture behind a privacy permission that **only takes effect
