@@ -7,6 +7,9 @@ import Security
 
 /// Finds a newer version on GitHub, builds it on this Mac and puts it in place of this one.
 ///
+/// A copy built from a branch follows that branch until it is merged, which means: until it is
+/// gone from GitHub or contained in main. Then main counts again.
+///
 /// Everything is in Caches/<bundle id>/update.noindex (so Spotlight finds no second screc):
 /// `source`, a clone without the files' old contents; `build`, only while building; `staged`
 /// and `previous`, the new and the old app during the swap; `build.log`.
@@ -15,7 +18,19 @@ final class Updater {
     struct Release: Equatable {
         var version: String
         var commit: String
+        /// None for main.
+        var branch: String?
         var changes: [String] = []
+
+        /// Says where it is from unless that goes without saying.
+        var name: String { version + (branch == nil && BuildFlavor.branch == nil ? "" : " (\(branch ?? "main"))") }
+    }
+
+    /// Where updates come from.
+    enum Track: Equatable {
+        case main, branch
+        /// A branch that is not on GitHub, or not yet.
+        case unpublished
     }
 
     enum State: Equatable {
@@ -30,14 +45,15 @@ final class Updater {
     /// A window that may hold something unsaved: the settings, the GIF editor.
     private var hasWindow: Bool { NSApp.windows.contains { $0.isVisible && $0.styleMask.contains(.titled) } }
 
-    /// Found earlier and still newer than this copy.
+    /// Found earlier by this very build.
     var available: Release? {
         guard let found = UserDefaults.standard.dictionary(forKey: Self.foundKey) as? [String: String],
               let version = found["version"], let commit = found["commit"],
-              Self.isNewer(version, than: BuildFlavor.version) else { return nil }
-        return Release(version: version, commit: commit)
+              found["for"] == Self.build else { return nil }
+        return Release(version: version, commit: commit, branch: found["branch"])
     }
 
+    private static let build = BuildFlavor.versionAndBranch + " " + (BuildFlavor.commit ?? "")
     nonisolated private static let foundKey = "updateFound", checkedKey = "updateChecked", failedKey = "updateFailed"
     private let folder: URL
     private var source: URL { folder.appending(path: "source") }
@@ -63,7 +79,8 @@ final class Updater {
         if let text = try? String(contentsOf: failure, encoding: .utf8) {
             try? FileManager.default.removeItem(at: failure)
             let lines = text.split(separator: "\n", maxSplits: 1).map(String.init)
-            UserDefaults.standard.set(lines.first, forKey: Self.failedKey)
+            let found = UserDefaults.standard.dictionary(forKey: Self.foundKey)
+            UserDefaults.standard.set(found?["commit"], forKey: Self.failedKey)
             UserDefaults.standard.removeObject(forKey: Self.foundKey)
             Task { tell("The update to version \(lines.first ?? "") did not work", lines.last ?? "") }
         }
@@ -102,17 +119,25 @@ final class Updater {
         guard state == .idle else { return }
         state = .checking
         do {
-            let release = try await newest()
+            let (track, newest) = try await look()
             state = .idle
             UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.checkedKey)
-            guard Self.isNewer(release.version, than: BuildFlavor.version) else {
+            guard let release = newest else {
                 UserDefaults.standard.removeObject(forKey: Self.foundKey)
-                if asked { tell("screc is up to date", "You have version \(BuildFlavor.version).") }
+                guard asked else { return }
+                guard track == .unpublished, let branch = BuildFlavor.branch else {
+                    tell("screc is up to date", "You have version \(BuildFlavor.versionAndBranch).")
+                    return
+                }
+                tell("The branch “\(branch)” is not on GitHub",
+                     "You have version \(BuildFlavor.version) of it. Updates come once it is pushed.")
                 return
             }
             // One that did not start is not offered again, but can be asked for.
-            if !asked, release.version == UserDefaults.standard.string(forKey: Self.failedKey) { return }
-            UserDefaults.standard.set(["version": release.version, "commit": release.commit], forKey: Self.foundKey)
+            if !asked, release.commit == UserDefaults.standard.string(forKey: Self.failedKey) { return }
+            var found = ["version": release.version, "commit": release.commit, "for": Self.build]
+            found["branch"] = release.branch
+            UserDefaults.standard.set(found, forKey: Self.foundKey)
             if asked, ask(release) { Task { await update(to: release) } }
         } catch {
             state = .idle
@@ -122,36 +147,72 @@ final class Updater {
         }
     }
 
-    /// The last change to the app on main. Those to the website alone do not count.
-    private func newest() async throws -> Release {
-        let git = try await gitCommand()
+    /// Where updates come from, and the newest version there if this copy does not have it.
+    private func look() async throws -> (Track, Release?) {
+        let git = try await gitCommand() + ["-C", source.path]
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         if !FileManager.default.fileExists(atPath: source.appending(path: ".git").path) {
             try? FileManager.default.removeItem(at: source)
             // Without the contents of old files: those of a version come when it is built.
-            try await run(git + ["clone", "--quiet", "--filter=blob:none", "--no-checkout",
-                                 Self.repository, source.path], minutes: 10)
+            try await run(git.dropLast(2) + ["clone", "--quiet", "--filter=blob:none", "--no-checkout",
+                                             Self.repository, source.path], minutes: 10)
         } else {
-            try await run(git + ["-C", source.path, "fetch", "--quiet", "--force", "--tags", "origin",
-                                 "+refs/heads/main:refs/remotes/origin/main"], minutes: 5)
+            // Pruned, or a branch that is gone would seem to be there.
+            try await run(git + ["fetch", "--quiet", "--force", "--prune", "--tags", "origin",
+                                 "+refs/heads/*:refs/remotes/origin/*"], minutes: 5)
         }
+        func succeeds(_ words: String...) async -> Bool { (try? await run(git + words)) != nil }
+        func contains(_ commit: String, _ other: String) async -> Bool {
+            await succeeds("merge-base", "--is-ancestor", other, commit)
+        }
+        // GitHub still hands out the commits of a branch that was deleted.
+        let own = BuildFlavor.commit ?? ""
+        var isPublished = false
+        if !own.isEmpty {
+            isPublished = await succeeds("cat-file", "-e", own + "^{commit}")
+            if !isPublished { isPublished = await succeeds("fetch", "--quiet", "origin", own) }
+        }
+        var track = Track.main
+        if let branch = BuildFlavor.branch {
+            let tip = "refs/remotes/origin/\(branch)"
+            let isThere = await succeeds("rev-parse", "--verify", "--quiet", tip)
+            var isMerged = false
+            if isThere { isMerged = await contains("origin/main", tip) }
+            track = Self.track(isThere: isThere, isMerged: isMerged, isPublished: isPublished)
+        }
+        guard track != .unpublished else { return (track, nil) }
+
+        // The last change to the app. Those to the website alone do not count.
         let paths = ["--", "screc", "Packages", "Config", "project.yml"]
-        let commit = try await run(git + ["-C", source.path, "log", "-1", "--first-parent", "--format=%H",
-                                          "origin/main"] + paths)
-        let described = try await run(git + ["-C", source.path, "describe", "--tags", "--long",
+        let branch = track == .branch ? BuildFlavor.branch : nil
+        let commit = try await run(git + ["log", "-1", "--first-parent", "--format=%H",
+                                          "refs/remotes/origin/\(branch ?? "main")"] + paths)
+        let described = try await run(git + ["describe", "--tags", "--long",
                                              "--match", "v[0-9]*.[0-9]*.[0-9]*", commit])
         guard let version = Self.version(described: described) else { throw Failure("No version in “\(described)”.") }
-        var release = Release(version: version, commit: commit)
-        // As many commits as the numbers are apart. Without them it is only the list that is missing.
-        let (new, old) = (Self.numbers(version), Self.numbers(BuildFlavor.version))
-        if new.prefix(2) == old.prefix(2), new.count == 3, old.count == 3, new[2] > old[2],
-           let text = try? await run(git + ["-C", source.path, "log", "--first-parent", "--format=%s",
-                                            "\(commit)~\(new[2] - old[2])..\(commit)"] + paths) {
+        var release = Release(version: version, commit: commit, branch: branch)
+        if BuildFlavor.branch == nil || !isPublished {
+            // By the number: a build of changes that are not on GitHub yet is no older one.
+            guard Self.isNewer(version, than: BuildFlavor.version) else { return (track, nil) }
+        } else {
+            // Numbers count commits, and a branch may have more than main has once it is merged.
+            guard await !contains(own, commit) else { return (track, nil) }
+        }
+        if isPublished, let text = try? await run(git + ["log", "--first-parent", "--format=%s",
+                                                         "\(own)..\(commit)"] + paths) {
             release.changes = text.split(separator: "\n").map {
                 $0.replacingOccurrences(of: " [skip ci]", with: "")
             }
         }
-        return release
+        return (track, release)
+    }
+
+    /// For a copy from a branch. `isThere`: the branch is on GitHub; `isMerged`: main contains it;
+    /// `isPublished`: GitHub knows the commit this copy was built from. A branch that was squashed
+    /// into main is not contained in it, but gone.
+    nonisolated static func track(isThere: Bool, isMerged: Bool, isPublished: Bool) -> Track {
+        if isThere, !isMerged { return .branch }
+        return isPublished ? .main : .unpublished
     }
 
     private static var repository: String {
@@ -226,7 +287,8 @@ final class Updater {
         }
         let script = source.appending(path: "tools/build-app.sh").path
         guard files.fileExists(atPath: script) else { throw Failure("That version cannot be built by this one.") }
-        try await run(["/bin/sh", script, build.path], minutes: 60)
+        // The commit is checked out without its branch, so the build has to be told.
+        try await run(["/bin/sh", script, build.path, "SCREC_BRANCH=\(release.branch ?? "")"], minutes: 60)
 
         let built = build.appending(path: "Build/Products/Release/screc.app")
         try await run(["/usr/bin/codesign", "--verify", "--deep", "--strict"]
@@ -302,7 +364,11 @@ final class Updater {
     // MARK: - Telling
 
     private func ask(_ release: Release) -> Bool {
-        var text = "You have \(BuildFlavor.version). screc builds the new version on this Mac, which takes some "
+        var text = ""
+        if let branch = BuildFlavor.branch, release.branch == nil {
+            text = "The branch “\(branch)” is merged or deleted, so updates come from main again.\n\n"
+        }
+        text += "You have \(BuildFlavor.versionAndBranch). screc builds the new version on this Mac, which takes some "
             + "minutes, and then restarts. One-time links stop working then."
         if Signature.own() == nil {
             text += " This copy has no certificate, so macOS will ask for screen recording again."
@@ -311,7 +377,7 @@ final class Updater {
             text += "\n\n" + release.changes.prefix(8).map { "• \($0)" }.joined(separator: "\n")
             if release.changes.count > 8 { text += "\n… and \(release.changes.count - 8) more" }
         }
-        return show("Version \(release.version) is available", text, buttons: ["Update", "Later"]) == .alertFirstButtonReturn
+        return show("Version \(release.name) is available", text, buttons: ["Update", "Later"]) == .alertFirstButtonReturn
     }
 
     private func tell(_ title: String, _ text: String, showsLog: Bool = false) {

@@ -16,8 +16,9 @@ All notable changes to screc. Versions follow [semantic versioning](https://semv
   frames of one).
 - **Updates for copies built from source**: *Check for Update…* in the menu, and a
   look at GitHub once a day. *Update screc to version …* builds the new version on
-  your Mac and puts it in place of the old one. The App Store version has no such
-  entry: the App Store updates it.
+  your Mac and puts it in place of the old one. A copy built from a branch gets
+  the updates of that branch, and those of main once it is merged. The App Store
+  version has no such entry: the App Store updates it.
 - The menu shows the version, as in "About screc v1.1.163…". It counts up with
   every change.
 - **Keep only the last…**: a recording can run for as long as you like and keep

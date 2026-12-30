@@ -69,6 +69,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: app.screc
         PRODUCT_NAME: screc
         GENERATE_INFOPLIST_FILE: YES
+        # Only what Xcode does not generate: branch and commit, from tools/version.sh.
+        INFOPLIST_FILE: Config/Info.plist
         # Sober lowercase identity everywhere (diacritic branding retired 2026-07-26).
         INFOPLIST_KEY_CFBundleDisplayName: screc
         # Menu-bar-only app: no Dock icon, no app menu.

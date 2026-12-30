@@ -21,5 +21,17 @@ import Testing
         #expect(!Updater.isNewer("1.1.113", than: "1.1.120"))
         #expect(!Updater.isNewer("", than: "1.1.0"))
     }
+
+    @Test func aBranchCountsUntilItIsMerged() {
+        #expect(Updater.track(isThere: true, isMerged: false, isPublished: true) == .branch)
+        // Built with commits that are not pushed yet.
+        #expect(Updater.track(isThere: true, isMerged: false, isPublished: false) == .branch)
+        #expect(Updater.track(isThere: true, isMerged: true, isPublished: true) == .main)
+        // Squashed into main and deleted.
+        #expect(Updater.track(isThere: false, isMerged: false, isPublished: true) == .main)
+        // Never pushed: main must not replace it.
+        #expect(Updater.track(isThere: false, isMerged: false, isPublished: false) == .unpublished)
+        #expect(Updater.track(isThere: true, isMerged: true, isPublished: false) == .unpublished)
+    }
 }
 #endif

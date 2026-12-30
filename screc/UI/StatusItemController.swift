@@ -688,7 +688,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         #if SELF_UPDATE
         addUpdate(to: menu)
         #endif
-        menu.addItem(item("About screc v\(BuildFlavor.version)…", action: #selector(openAbout)))
+        menu.addItem(item("About screc v\(BuildFlavor.versionAndBranch)…", action: #selector(openAbout)))
         menu.addItem(.separator())
         // Quitting mid-recording is safe (the app delegate finalizes the file
         // first) — the label just says so.
@@ -966,7 +966,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         case .checking: ("Checking for Update…", nil)
         case .building(let version): ("Updating screc to version \(version)…", nil)
         case .waiting(let version): ("Version \(version) starts when you are done", nil)
-        case .idle: updater.available.map { ("Update screc to version \($0.version)", #selector(update)) }
+        case .idle: updater.available.map { ("Update screc to version \($0.name)", #selector(update)) }
             ?? ("Check for Update…", #selector(checkForUpdate))
         }
         let row = item(title, action: action)

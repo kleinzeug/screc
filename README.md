@@ -142,6 +142,10 @@ as your copy is signed, puts it in the same place and restarts. If the new one d
 start, the old one comes back. Nothing is replaced during a recording. The App Store
 version contains none of this; there the App Store updates it.
 
+A copy built from a branch says so in the menu (*About screc v1.1.120 (feature/x)…*) and
+is offered only new commits of that branch. Once the branch is merged or deleted, updates
+come from `main` again.
+
 ### First run: screen-recording permission
 
 macOS gates screen capture behind a privacy permission that **only takes effect

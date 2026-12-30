@@ -142,7 +142,8 @@ a different directory, or `xattr -d com.apple.quarantine`.
 
 They update themselves (`screc/Core/Updater.swift`) to the last commit on `main` that
 touches `screc`, `Packages`, `Config` or `project.yml`. So **a push of such a change is a
-release** for everybody with such a copy: they are offered it within a day. They run
+release** for everybody with such a copy: they are offered it within a day. Bigger
+features are therefore made on a branch (below). They run
 `tools/build-app.sh` of the new version, whose result must stay at
 `DERIVED/Build/Products/Release/screc.app`. The App Store configuration is built without
 `SELF_UPDATE` and contains no trace of it:
@@ -150,3 +151,18 @@ release** for everybody with such a copy: they are offered it within a day. They
 ```sh
 find screc.app/Contents/MacOS -type f -exec strings -a {} + | grep -c update.noindex   # 0
 ```
+
+### Feature branches
+
+A copy built from a branch follows that branch on GitHub, and `main` again once the branch
+is gone from GitHub or contained in `main`. A branch that was never pushed gets no updates.
+
+```sh
+git switch -c feature/x main                # build and install it from here
+git push -u origin feature/x                # every push is offered to copies of the branch
+git switch main && git merge --squash feature/x && git commit
+git push --atomic origin main :feature/x    # copies of the branch move to main
+```
+
+`main` stays linear, one commit per change worth reading about. Deleting the branch
+matters: a squashed one is not contained in `main`, so its copies would wait for it.

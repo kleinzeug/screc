@@ -8,6 +8,17 @@ enum BuildFlavor {
     static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
         as? String ?? "—"
 
+    /// The branch it was built from, none for main, and the commit (tools/version.sh).
+    static let branch = stamp("ScrecBranch")
+    static let commit = stamp("ScrecCommit")
+
+    private static func stamp(_ key: String) -> String? {
+        (Bundle.main.object(forInfoDictionaryKey: key) as? String).flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// "1.1.120", or "1.1.120 (feature/x)".
+    static let versionAndBranch = version + (branch.map { " (\($0))" } ?? "")
+
     /// PLACEHOLDER — not linked from anywhere yet, deliberately: the real URL
     /// contains the numeric app id, which only exists once the App Store
     /// Connect record does. Fill it in and wire up a "Rate screc" link then
