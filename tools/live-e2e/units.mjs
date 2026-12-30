@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fragment, header, numberLength, numberOf, picture, units } from '../../docs/live/mp4.js';
 import { limits, Tape } from '../../docs/live/tape.js';
-import { Patience } from '../../docs/live/quality.js';
+import { Arrivals, Patience } from '../../docs/live/quality.js';
 
 // Writes numbers bit by bit, as in H.264.
 function writer() {
@@ -133,6 +133,21 @@ test('late sound shifts, missing sound becomes silence', () => {
   const silent = new Tape();
   for (let n = 0; n < 90; n++) silent.addPicture(frame(n === 0, n), n * 3000, n * 33, size);
   assert.equal(silent.read(0).next(99).filter(part => boxes(part)[0] === 'moof').length, 2);
+});
+
+test('arrivals: late is what took longer than the screen did', () => {
+  const arrivals = new Arrivals();
+  let captured = 4_294_000_000 / 90, now = 1000;  // the stamps start over soon
+  const picture = (gap, delay = 0) => { captured += gap; now += gap; arrivals.note({ rtpTimestamp: Math.round(captured * 90) % 2 ** 32, receiveTime: now + delay }); };
+  for (let n = 0; n < 900; n++) picture(33, n % 5 * 20);
+  picture(1000); picture(1000, 150); picture(33);     // stands still
+  picture(12_000, 400); picture(33, 380);             // paused; the first one is large
+  assert.equal(arrivals.take(), 0);
+  picture(33, 600); picture(33, 570); picture(33);    // stuck, then all at once
+  assert.equal(arrivals.take(), 1);
+  assert.equal(arrivals.take(), 0);
+  arrivals.note({ width: 1 });
+  assert.equal(arrivals.take(), 0);
 });
 
 test('patience: buffers after repeated freezes, and doubles the wait', () => {

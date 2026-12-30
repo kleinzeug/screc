@@ -1,6 +1,7 @@
 // Watching: the live picture, the replay on top of it, and what floats above both.
-import { Meter, Patience, Playback } from './quality.js';
+import { Arrivals, Meter, Patience, Playback } from './quality.js';
 import { Replay } from './replay.js';
+import { fadeTime } from './scene.js';
 
 const $ = id => document.getElementById(id);
 const root = document.documentElement;
@@ -25,6 +26,7 @@ export class Player {
   #session; #live = $('video'); #second = $('replay');
   #replay = Replay.isPossible ? new Replay($('replay')) : null;
   #playback = null; #patience = new Patience(); #meter = null;
+  #arrivals = new Arrivals(); #leaving = null;
   #isMuted = false; #stamp; #zoom = null; #turn = 0;
   #timer = 0; #toggled = 0; #from = null; #isWatching = false;
 
@@ -37,7 +39,6 @@ export class Player {
     on('back', () => this.goBack());
     on('live', () => this.goLive());
     on('mute', () => this.toggleSound());
-    on('unmute', () => this.toggleSound());
     on('zoom', () => this.toggleZoom());
     on('full', () => this.toggleFullScreen());
     on('who', () => this.#openMenu($('menu').hidden));
@@ -73,16 +74,29 @@ export class Player {
     this.#turn++;
     this.#playback?.stop();
     this.#playback = null;
+    clearTimeout(this.#leaving);
+    this.#leaving = null;
     this.#leaveReplay();
     this.#live.srcObject = null;
+  }
+
+  // The last picture stays until it has faded, unless new ones come before.
+  leave() {
+    this.#turn++;
+    this.#playback?.stop();
+    this.#playback = null;
+    this.#leaving ??= setTimeout(() => this.stop(), fadeTime + 100);
   }
 
   // Follows which picture is seen, by its stamp. The first one is news.
   #follow(turn) {
     const video = this.#live;
     let isFirst = true;
-    const next = (now, { rtpTimestamp, width, height }) => {
+    this.#arrivals = new Arrivals();
+    const next = (now, picture) => {
       if (turn !== this.#turn) return;
+      const { rtpTimestamp, width, height } = picture;
+      this.#arrivals.note(picture);
       this.#stamp = rtpTimestamp;
       if (isFirst) {
         isFirst = false;
@@ -103,9 +117,9 @@ export class Player {
     } catch (error) {
       if (error.name !== 'NotAllowedError') return;
       // Without a click since the page was opened, browsers only play silently.
+      // The sound button in the bar shows it, and turns it on.
       this.#isMuted = true;
       this.#applySound();
-      $('unmute').hidden = false;
       await this.#live.play().catch(() => {});
     }
   }
@@ -188,7 +202,6 @@ export class Player {
     this.#live.muted = this.#isMuted || this.isBehind;
     this.#second.muted = this.#isMuted;
     $('mute').setAttribute('aria-pressed', !this.#isMuted);
-    if (!this.#isMuted) $('unmute').hidden = true;
   }
 
   toggleSound() {
@@ -247,7 +260,7 @@ export class Player {
     clearTimeout(this.#timer);
     root.classList.remove('quiet');
     this.#openMenu(false);
-    $('slow').hidden = $('unmute').hidden = $('count').hidden = true;
+    $('slow').hidden = $('count').hidden = true;
   }
 
   get #isQuiet() { return root.classList.contains('quiet'); }
@@ -337,7 +350,7 @@ export class Player {
     const peer = this.#session.state === 'live' && this.#session.peer;
     if (!peer) { this.#meter = null; return; }
     this.#meter ??= new Meter();
-    const now = await this.#meter.read(peer).catch(() => null);
+    const now = await this.#meter.read(peer, this.#arrivals.take()).catch(() => null);
     if (!now) return;
     this.#session.report({ congested: now.congested, loss: +now.loss.toFixed(3), freezes: now.freezes, rtt: now.roundTrip, delay: now.delay });
     if (!document.hidden && !this.isHostPaused && this.#playback) {

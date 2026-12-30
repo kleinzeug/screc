@@ -27,23 +27,25 @@ svg .line { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap:
 /* ---- behind everything ---- */
 #scene, #plain, #grain, #player, #screen, #video, #replay { position: fixed; inset: 0; width: 100%; height: 100%; }
 #scene, #plain, #grain { pointer-events: none; }
-#scene, #plain { transition: opacity .9s ease-in-out; }
+/* All of this takes as long as `fadeTime` in scene.js. */
+#scene, #plain, #grain, .plain #player { transition: opacity .4s ease-in-out; }
 #plain { filter: blur(34px) brightness(.8); transform: scale(1.12); }
-#grain { background: url(grain.svg); opacity: .08; transition: opacity .9s; }
+#grain { background: url(grain.svg); opacity: .08; }
 .plain body {
   background:
     radial-gradient(90vmax 80vmax at 12% 60%, rgba(24, 86, 150, .32), transparent 70%),
     radial-gradient(70vmax 60vmax at 86% 44%, rgba(226, 59, 46, .15), transparent 70%), var(--ground);
 }
-.plain #player { visibility: hidden; }
-.plain.sharp #player { visibility: visible; }
+.plain #player { opacity: 0; }
+.plain.sharp #player { opacity: 1; }
 .sharp #scene, .sharp #plain, .sharp #grain { opacity: 0; }
+.sharp #scene, .sharp #plain, .sharp #grain, .plain.sharp #player { transition: opacity .3s ease-out .1s; }
 
 /* ---- .rec ---- */
-#stage { position: fixed; inset: 0; transition: opacity .5s; }
-.sharp #stage { visibility: hidden; opacity: 0; transition: opacity .5s, visibility 0s .5s; }
+/* The words are gone before the picture is clear, and come back after it. */
+#stage { position: fixed; inset: 0; transition: opacity .3s .3s; }
+.sharp #stage { visibility: hidden; opacity: 0; transition: opacity .15s, visibility 0s .15s; }
 
-.through #stage { opacity: 0; }
 #hero, #card { position: absolute; left: 50%; top: 50%; transition: opacity .5s, transform .7s var(--out), filter .5s, visibility 0s; }
 #hero {
   pointer-events: none;
@@ -58,12 +60,8 @@ svg .line { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap:
   text-shadow: 0 0 .5em rgba(255, 255, 255, .35);
 }
 /* Halfway up the capitals, which are .705 em high. */
-.logo .dot { width: .727em; height: .727em; margin-bottom: -.011em; box-shadow: 0 0 .6em rgba(226, 59, 46, .45); }
+.logo .dot { width: .727em; height: .727em; margin-bottom: -.011em; }
 #hero .logo { --size: clamp(76px, 17vmin, 136px); }
-.busy #logo .dot { animation: pulse 2.6s ease-in-out infinite; }
-@keyframes pulse { 50% { transform: scale(.88); box-shadow: 0 0 .3em rgba(226, 59, 46, .25); } }
-/* The aperture starts exactly where it was. */
-.opening #logo .dot { visibility: hidden; }
 
 #progress { position: relative; width: 168px; height: 2px; margin-top: 40px; border-radius: 1px; background: rgba(255, 255, 255, .12); overflow: hidden; visibility: hidden; }
 .busy #progress { visibility: inherit; }
@@ -211,11 +209,6 @@ dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
 
 .notice { position: fixed; z-index: 1; left: 50%; transform: translateX(-50%); border-radius: 13px; font-size: 14px; animation: appear .35s; }
 #slow { top: calc(var(--top) + 48px); width: max-content; max-width: calc(100% - 32px); padding: 10px 16px; text-align: center; text-wrap: balance; }
-#unmute {
-  bottom: calc(var(--bottom) + 76px); display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 0 20px;
-  background: var(--accent); color: #fff; font-size: 16px; font-weight: 700; white-space: nowrap;
-}
-#spark { position: fixed; z-index: 3; left: 0; top: 0; width: 10px; height: 10px; box-shadow: 0 0 14px 2px rgba(226, 59, 46, .8); }
 
 @media (max-width: 420px) {
   .icon { width: 42px; }

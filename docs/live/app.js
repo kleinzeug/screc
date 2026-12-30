@@ -3,7 +3,7 @@ import { comeBack, isAvailable, logIn } from './discord.js';
 import { parseLink } from './link.js';
 import * as names from './name.js';
 import { Player } from './player.js';
-import { Scene } from './scene.js';
+import { fadeTime, Scene } from './scene.js';
 import { Session } from './session.js';
 
 const $ = id => document.getElementById(id);
@@ -11,11 +11,13 @@ const root = document.documentElement;
 const sleep = time => new Promise(resolve => setTimeout(resolve, time));
 const isCalm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 const firstStillTime = 2500;    // after that the box comes without
+const blurred = 26;             // CSS pixels, out of focus
 
 let link, session, player, scene;
 let login = null;               // the way back from Discord, once
 let hasTriedLogin = false;      // going there by itself happens once per visit
 let turn = 0;                   // of the state, for what happens later
+let arrival = 0;                // puts away what the picture has replaced
 
 // Without a picture. `busy`: it goes on by itself.
 const screens = {
@@ -79,7 +81,7 @@ function show(state) {
   // On the way in the box stays: that takes a moment only.
   if (isAtDoor || (state === 'connecting' && root.classList.contains('carded'))) return;
   root.classList.remove('carded');
-  root.classList.remove('opened', 'opening');
+  root.classList.remove('opened');
   scene.close();
 }
 
@@ -88,7 +90,7 @@ function awaitPicture() {
   if (session.state !== 'live' || root.classList.contains('sharp')) return;
   const isPaused = player.isHostPaused;
   if (isPaused) {
-    root.classList.remove('carded', 'opened', 'opening');
+    root.classList.remove('carded', 'opened');
     scene.close();
   }
   const screen = isPaused ? { title: 'Paused', text: 'You are connected. It goes on when they do.' } : screens.connecting;
@@ -102,21 +104,27 @@ function awaitPicture() {
 
 const say = text => { $('status').textContent = text; };
 
-// Back from somebody's screen into the dark.
+// Back from somebody's screen into the dark, out of focus again. The words come after that.
 function darken() {
-  root.classList.remove('sharp');
+  clearTimeout(arrival);
   scene.start();
+  $('scene').getBoundingClientRect();  // it was put away, and would not fade otherwise
+  root.classList.remove('sharp');
+  focus(0, blurred);
   player.watch(false);
   if (document.fullscreenElement) document.exitFullscreen();
 }
 
-// The dot opens onto the stills as soon as there is one.
-async function openUp(isHole = false) {
-  if (scene.isOpen) return;
-  root.classList.add('opening');
-  const opened = scene.open(isHole);
+function focus(from, to) {
+  if (isCalm()) return;
+  $('screen').animate([{ filter: `blur(${from}px)` }, { filter: `blur(${to}px)` }],
+    { duration: fadeTime, easing: 'cubic-bezier(.5, 0, .6, 1)' });
+}
+
+// The stills fade in as soon as there is one.
+function openUp() {
+  scene.open();
   root.classList.add('opened');
-  await opened;
 }
 
 let stillCame = () => {};
@@ -137,8 +145,6 @@ async function atDoor(mine) {
   if (session.sendsStills && !scene.picture && !root.classList.contains('carded')) {
     await Promise.race([new Promise(resolve => { stillCame = resolve; }), sleep(firstStillTime)]);
   }
-  if (mine !== turn) return;
-  if (scene.isOpen && !isCalm() && !root.classList.contains('carded')) await sleep(750);
   if (mine !== turn) return;
   const isWrong = !!login;
   login = null;
@@ -177,49 +183,21 @@ function fillCard({ title, text, isWrong = false }) {
   say(`${title}. ${text}`);
 }
 
-// The first sharp picture is there: whatever is in front of it melts away.
-async function appear() {
+// The first sharp picture is there: it comes into focus while the rest fades.
+function appear() {
   if (session.state !== 'live' || root.classList.contains('sharp')) return;
-  const dot = $(root.classList.contains('carded') ? 'card' : 'hero').querySelector('.dot').getBoundingClientRect();
-  const hadStills = scene.isOpen;
   root.classList.add('sharp');
-  if (!isCalm()) {
-    if (!hadStills) {
-      // Nothing was shown before, so the dot opens right onto it.
-      root.classList.remove('sharp');
-      root.classList.add('through');
-      await openUp(true);
-      root.classList.add('sharp');
-      root.classList.remove('through');
-    } else {
-      $('screen').animate([{ filter: 'blur(26px)', transform: 'scale(1.03)' }, { filter: 'blur(0)', transform: 'none' }],
-        { duration: 1000, easing: 'cubic-bezier(.3, 0, .3, 1)' });
-    }
-  }
-  if (session.state !== 'live') { show(session.state); return; }
+  focus(blurred, 0);
   document.title = '● Live — screc';
   player.watch(true);
   player.showState();
   say('Live.');
   document.activeElement?.blur();
-  if (hadStills) fly(dot);
-  setTimeout(() => {
-    if (!root.classList.contains('sharp')) return;
-    root.classList.remove('carded', 'opening', 'opened');
+  arrival = setTimeout(() => {
+    root.classList.remove('carded', 'opened');
     scene.stop();
     scene.close();
-  }, 1000);
-}
-
-// The dot goes on as the light in the LIVE badge.
-function fly(from) {
-  if (isCalm()) return;
-  const target = $('badge').querySelector('.dot'), to = target.getBoundingClientRect(), spark = $('spark');
-  const at = box => `translate(${box.x + box.width / 2 - 5}px, ${box.y + box.height / 2 - 5}px) scale(${box.width / 10})`;
-  spark.hidden = false;
-  target.style.visibility = 'hidden';
-  spark.animate([{ transform: at(from) }, { transform: at(to) }], { duration: 850, easing: 'cubic-bezier(.6, 0, .2, 1)' })
-    .finished.catch(() => {}).then(() => { spark.hidden = true; target.style.visibility = ''; });
+  }, fadeTime + 100);
 }
 
 // MARK: Who
@@ -243,7 +221,7 @@ async function logOut() {
 // MARK: Start
 
 async function main() {
-  scene = new Scene($('scene'), $('plain'), $('logo').querySelector('.dot'),
+  scene = new Scene($('scene'), $('plain'),
     size => player?.placeOf(size) ?? { x: 0, y: 0, width: root.clientWidth, height: innerHeight });
   scene.start();
   // A page around this one could show its own words next to it, or have clicks land here.
@@ -275,7 +253,7 @@ async function main() {
 
   session.onState = state => {
     if (state !== 'live' && state !== 'reconnecting') {
-      player.stop();
+      player.leave();
       document.title = 'Watch live — screc';
     }
     if (state === 'live' || state === 'waiting') showName();

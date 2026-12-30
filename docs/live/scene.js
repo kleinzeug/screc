@@ -1,9 +1,10 @@
 // What is behind everything while there is no sharp picture: slow fields of light as on the
-// front page, the aperture that opens out of the red dot, and the blurred stills in it.
+// front page, and the blurred stills that fade in over them.
 // One canvas, at half the resolution of the page and 30 pictures a second.
 
 export const still = { width: 32, height: 18 };
 export const stillLength = still.width * still.height * 2;  // RGB565
+export const fadeTime = 400;           // in live.css, too
 const interval = 1000 / 30;
 
 // RGB565 as the Mac sends it, high byte first.
@@ -14,8 +15,7 @@ const pixel = `
 precision highp float;
 uniform vec2 size;      // of the canvas
 uniform float unit;     // canvas pixels per CSS pixel
-uniform float time, open, glow, fade, change, isHole;
-uniform vec3 dot0;      // centre and radius
+uniform float time, open, change;
 uniform vec4 frame;     // centre and size of the picture
 uniform sampler2D before, after;
 const vec3 red = vec3(.886, .231, .18);
@@ -34,8 +34,7 @@ vec3 light(vec2 at) {
   color = field(color, at, vec3(.071, .227, .439), .65, vec3(.88, .96, 1.), vec4(.11, .14, 56., 39.), .25);
   color = field(color, at, vec3(.102, .471, .541), .70, vec3(.55, .50, 2.), vec4(.10, .08, 69., 53.), .13);
   color = field(color, at, red, .50, vec3(.84, .44, 3.), vec4(.08, .11, 61., 43.), .15);
-  float far = distance(at, dot0.xy) / unit;
-  return color + red * glow * (.30 * exp(-far / 90.) + .10 * exp(-far / 320.));
+  return color;
 }
 
 // Bicubic, so that 32 x 18 pixels become soft light and not a chessboard.
@@ -64,47 +63,25 @@ vec3 picture(vec2 at) {
 void main() {
   vec2 at = vec2(gl_FragCoord.x, size.y - gl_FragCoord.y);
   vec3 color = light(at);
-  float alpha = 1.;
-  if (open > 0.) {
-    // Seven blades that turn as they open.
-    vec2 q = at - dot0.xy;
-    float sector = 6.28318 / 7., angle = atan(q.y, q.x) + 1.9 * (1. - open);
-    float blades = cos(floor(.5 + angle / sector) * sector - angle) * length(q);
-    float far = mix(length(q), blades, smoothstep(0., .12, open) * .92);
-    vec2 corner = max(dot0.xy, size - dot0.xy);
-    float radius = mix(dot0.z, length(corner) * 1.02, open * open * open);
-    float edge = smoothstep(1.5 * unit, -1.5 * unit, far - radius);
-    float rim = exp(-abs(far - radius) / (unit * mix(5., 34., open))) * (1. - smoothstep(.55, 1., open));
-    float inner = edge * exp(-(radius - far) / (unit * 60.)) * (1. - open);
-    vec3 seen = isHole > .5 ? vec3(0.) : mix(color, picture(at), fade);
-    seen = mix(seen, red, (1. - smoothstep(0., .10, open)));       // it starts as the dot
-    seen += red * inner * .5 * smoothstep(0., .15, open);  // the dot itself is flat
-    alpha = isHole > .5 ? 1. - edge * smoothstep(.0, .10, open) : 1.;
-    color = mix(color, seen, edge) + red * rim;
-    if (isHole > .5) color = mix(light(at), red, edge * (1. - smoothstep(0., .10, open))) * alpha + red * rim * .8;
-    alpha = min(1., alpha + rim * .8);
-  }
+  if (open > 0.) color = mix(color, picture(at), smoothstep(0., 1., open));
   float noise = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
-  gl_FragColor = vec4(color + (noise - .5) * .014 * alpha, alpha);
+  gl_FragColor = vec4(color + (noise - .5) * .014, 1.);
 }`;
 
-const ease = t => t < 0.5 ? 4 * t ** 3 : 1 - (2 - 2 * t) ** 3 / 2;
 const isCalm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 export class Scene {
   isOpen = false;
-  #canvas; #plain; #dot; #frameOf;
+  #canvas; #plain; #frameOf;
   #gl = null; #at = {}; #textures = [];
-  #values = { open: 0, change: 1, fade: 1, isHole: 0 };
+  #values = { open: 0, change: 1 };
   #motions = new Map();
-  #hole = null; #request = 0; #last = 0; #isRunning = false; #hasStill = false;
+  #request = 0; #last = 0; #isRunning = false; #hasStill = false;
 
-  // `dot`: the element it opens from. `frameOf(size)`: where a picture of that size will be,
-  // in CSS pixels.
-  constructor(canvas, plain, dot, frameOf) {
+  // `frameOf(size)`: where a picture of that size will be, in CSS pixels.
+  constructor(canvas, plain, frameOf) {
     this.#canvas = canvas;
     this.#plain = plain;
-    this.#dot = dot;
     this.#frameOf = frameOf;
     try { this.#prepare(); } catch (error) { console.info(`scene: ${error.message}`); this.#gl = null; }
     document.documentElement.classList.toggle('plain', !this.#gl);
@@ -131,7 +108,7 @@ export class Scene {
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
     gl.enableVertexAttribArray(gl.getAttribLocation(program, 'p'));
     gl.vertexAttribPointer(gl.getAttribLocation(program, 'p'), 2, gl.FLOAT, false, 0, 0);
-    for (const name of ['size', 'unit', 'time', 'open', 'glow', 'fade', 'change', 'isHole', 'dot0', 'frame', 'before', 'after']) {
+    for (const name of ['size', 'unit', 'time', 'open', 'change', 'frame', 'before', 'after']) {
       this.#at[name] = gl.getUniformLocation(program, name);
     }
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 2);
@@ -170,17 +147,12 @@ export class Scene {
     this.#wake();
   }
 
-  // Out of the dot, onto the stills, or right through to what lies beneath.
-  open(isHole = false) {
-    if (this.isOpen) return Promise.resolve();
+  // Onto the stills.
+  open() {
+    if (this.isOpen) return;
     this.isOpen = true;
-    this.#hole = this.#dot.getBoundingClientRect();  // it may go away meanwhile
-    this.#values.isHole = +isHole;
-    if (!this.#gl) { this.#plain.hidden = isHole; return Promise.resolve(); }
-    if (!isCalm()) return this.#move('open', 1, 1500, ease, 0);
-    if (isHole) return Promise.resolve();
-    this.#values.open = 1;
-    return this.#move('fade', 1, 500, t => t, 0);
+    this.#plain.hidden = !!this.#gl;
+    this.#move('open', 1, fadeTime);
   }
 
   close() {
@@ -188,18 +160,13 @@ export class Scene {
     this.isOpen = false;
     this.#plain.hidden = true;
     this.#hasStill = false;
-    if (this.#values.isHole || isCalm() || !this.#isRunning) { this.#motions.delete('open'); this.#values.open = 0; }
-    else this.#move('open', 0, 700, ease);
-    this.#wake();
+    if (this.#isRunning) this.#move('open', 0, fadeTime);
+    else { this.#motions.delete('open'); this.#values.open = 0; }
   }
 
-  #move(name, to, duration, curve = t => t, from = this.#values[name]) {
-    this.#motions.get(name)?.done();
-    this.#values[name] = from;
-    return new Promise(done => {
-      this.#motions.set(name, { from, to, duration, curve, start: performance.now(), done });
-      this.#wake();
-    });
+  #move(name, to, duration) {
+    this.#motions.set(name, { from: this.#values[name], to, duration, start: performance.now() });
+    this.#wake();
   }
 
   #wake() {
@@ -216,8 +183,8 @@ export class Scene {
       this.#last = now;
       for (const [name, motion] of this.#motions) {
         const part = motion.duration ? Math.min(1, Math.max(0, (now - motion.start) / motion.duration)) : 1;
-        this.#values[name] = motion.from + (motion.to - motion.from) * motion.curve(part);
-        if (part === 1) { this.#motions.delete(name); motion.done(); }
+        this.#values[name] = motion.from + (motion.to - motion.from) * part;
+        if (part === 1) this.#motions.delete(name);
       }
       this.#draw(now);
     }
@@ -234,17 +201,13 @@ export class Scene {
     const [w, h] = [Math.round(width * unit), Math.round(height * unit)];
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
     gl.viewport(0, 0, w, h);
-    // It closes onto the dot, wherever that is by now.
-    const box = this.isOpen ? this.#hole : this.#dot.getBoundingClientRect();
     const frame = this.#frameOf(this.picture ?? { width: 16, height: 9 });
     const time = isCalm() ? 11 : now / 1000;
     gl.uniform2f(at.size, w, h);
     gl.uniform1f(at.unit, unit);
     gl.uniform1f(at.time, time);
-    gl.uniform1f(at.glow, isCalm() ? 1 : 0.8 + 0.35 * Math.sin(time * 2.4));
-    gl.uniform3f(at.dot0, (box.x + box.width / 2) * unit, (box.y + box.height / 2) * unit, box.width / 2 * unit);
     gl.uniform4f(at.frame, (frame.x + frame.width / 2) * unit, (frame.y + frame.height / 2) * unit, frame.width * unit, frame.height * unit);
-    for (const name of ['open', 'change', 'fade', 'isHole']) gl.uniform1f(at[name], this.#values[name]);
+    for (const name of ['open', 'change']) gl.uniform1f(at[name], this.#values[name]);
     this.#textures.forEach((texture, n) => { gl.activeTexture(gl.TEXTURE0 + n); gl.bindTexture(gl.TEXTURE_2D, texture); });
     gl.uniform1i(at.before, 0);
     gl.uniform1i(at.after, 1);

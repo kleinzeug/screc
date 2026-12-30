@@ -90,14 +90,40 @@ function set(receiver, target) {
   if (receiver.jitterBufferTarget !== target) receiver.jitterBufferTarget = target;
 }
 
+// Counts pictures that got stuck on their way. Browsers count every pause between pictures as
+// a freeze, but the Mac sends few of them while the screen stands still, and none while the
+// broadcast is paused. So the time between two arriving is compared with that between the
+// moments they show.
+export class Arrivals {
+  #last = null;
+  #late = 0;
+
+  note({ rtpTimestamp, receiveTime }) {
+    if (rtpTimestamp === undefined || receiveTime === undefined) return;  // unknown in some browsers
+    const last = this.#last;
+    this.#last = { rtpTimestamp, receiveTime };
+    if (!last) return;
+    const captured = ((rtpTimestamp - last.rtpTimestamp) >>> 0) / 90;
+    // After a longer pause nothing was moving that could have got stuck.
+    if (captured < 500 && receiveTime - last.receiveTime - captured > 200) this.#late++;
+  }
+
+  // Since the last call.
+  take() {
+    const late = this.#late;
+    this.#late = 0;
+    return late;
+  }
+}
+
 // What happened since the last call, for the details and for the Mac.
 export class Meter {
   #last = null;
   #lossy = 0;
   #quickest = Infinity;
-  #troubled = -Infinity;
 
-  async read(peer) {
+  // `late`: how many pictures were, see `Arrivals`.
+  async read(peer, late = 0) {
     const now = { time: performance.now(), video: {}, pair: {}, types: {} };
     const stats = await peer.getStats();
     for (const stat of stats.values()) {
@@ -116,10 +142,8 @@ export class Meter {
     const buffered = shown ? 1000 * since('jitterBufferDelay') / shown : null;
     const loss = received + lost ? lost / (received + lost) : 0;
     const freezes = since('freezeCount');
-    // A screen that stops moving looks like a freeze to browsers: the Mac then sends a picture
-    // a second. One is the line's fault only if something was lost or late around that time.
-    if (lost || since('nackCount') || now.video.jitter > 0.03 || roundTrip > 2 * this.#quickest + 100) this.#troubled = now.time;
-    const stalls = now.time - this.#troubled < 3000 ? freezes : 0;
+    // Pictures that never arrived are not late. What was sent again in time does not count as lost.
+    const stalls = late + (lost ? freezes : 0);
     if (roundTrip) this.#quickest = Math.min(this.#quickest, roundTrip);
     this.#lossy = loss > 0.1 ? this.#lossy + 1 : 0;
     // For browsers that do not estimate bandwidth themselves. A freeze alone can have

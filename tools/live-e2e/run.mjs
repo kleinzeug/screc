@@ -830,6 +830,40 @@ const appSuite = {
   },
 };
 
+// Twice, for a short and a longer while, on a line that loses a little, as Wi-Fi does.
+// Nothing may be buffered because of it.
+async function pausing(options, off, on) {
+  const { relay, host, link } = await scene(options);
+  const view = await visit(relay, link);
+  await view.is('live', 15);
+  const read = () => view.evaluate(`(async () => { const receivers = peers.at(-1).getReceivers(), all = [...(await peers.at(-1).getStats()).values()];
+    const of = kind => all.find(s => s.type === 'inbound-rtp' && s.kind === kind), v = of('video'), a = of('audio');
+    return { targets: receivers.map(r => r.jitterBufferTarget), freezes: v.freezeCount, jitter: v.jitter, nacks: v.nackCount, lost: v.packetsLost, rtt: all.find(s => s.type === 'candidate-pair' && s.nominated)?.currentRoundTripTime,
+      apart: a.estimatedPlayoutTimestamp - v.estimatedPlayoutTimestamp, vd: v.jitterBufferDelay, vn: v.jitterBufferEmittedCount, ad: a.jitterBufferDelay, an: a.jitterBufferEmittedCount }; })()`);
+  const look = async (name, times) => {
+    let last = await read(), worst = 0, now, picture, sound;
+    for (let n = 0; n < times; n++) {
+      await sleep(1.5);
+      now = await read();
+      picture = Math.round(1000 * (now.vd - last.vd) / (now.vn - last.vn)); sound = Math.round(1000 * (now.ad - last.ad) / (now.an - last.an));
+      console.log(`     ${name} ${JSON.stringify({ picture, sound, targets: now.targets, freezes: now.freezes, jitter: +now.jitter.toFixed(3), nacks: now.nacks, lost: now.lost, rtt: now.rtt, apart: Math.round(now.apart) })}`);
+      last = now;
+    }
+    return { picture, sound, targets: now.targets };
+  };
+  await host.ask('limit 0 1', 'limit');
+  await sleep(4);
+  const before = await look('before', 1);
+  for (const time of [3, 12]) {
+    host.send(off);
+    await sleep(time);
+    host.send(on);
+    await sleep(0.5);
+    const after = await look(`after ${time} s`, 5);
+    check(`${time} s: nothing is buffered`, after.picture < before.picture + 150 && after.sound < before.sound + 150 && !after.targets.some(target => target > 0), JSON.stringify({ before, after }));
+  }
+}
+
 // The real page with LiveHarness as the Mac, for what depends on both.
 const joint = {
   async 'an address from the router is offered, and nothing waits for a router'() {
@@ -845,6 +879,28 @@ const joint = {
     const second = await visit(real.relay, real.link);
     await second.is('live', 15);
     check('plays soon with a router that may not answer', performance.now() - began < 6000, `${Math.round(performance.now() - began)} ms`);
+  },
+
+  async 'paused and resumed, broadcast: as quick as before'() { await pausing([], 'hold', 'release'); },
+
+  async 'paused and resumed, recording: as quick as before'() { await pausing([], 'pause', 'resume'); },
+
+  async 'paused and resumed, broadcast with little movement: as quick as before'() { await pausing(['--rhythm', '20:60'], 'hold', 'release'); },
+
+  async 'a line that keeps failing: plays later'() {
+    const { relay, host, link } = await scene();
+    const view = await visit(relay, link);
+    await view.is('live', 15);
+    await sleep(3);
+    const target = () => view.evaluate("peers.at(-1).getReceivers().find(r => r.track.kind === 'audio').jitterBufferTarget");
+    check('at first at once', await target() === 0);
+    for (let n = 0; n < 4; n++) {
+      await host.ask('limit 1 0', 'limit');
+      await sleep(0.6);
+      await host.ask('limit 0 0', 'limit');
+      await sleep(2.5);
+    }
+    check('then 3 s', !!await until(async () => await target() === 3000, 4));
   },
 
   // Between the bursts the Mac sends a picture a second. Chrome calls that a freeze.

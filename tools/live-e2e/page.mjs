@@ -242,6 +242,58 @@ export function pageSuites({ browser, scratch, chrome, open, check, until, sleep
       check('forgotten: a stranger again', await view.is('door', 10) && await view.evaluate("document.getElementById('name').value") === '');
     },
 
+    async 'comes into focus, and goes out of it'() {
+      const { relay, mac, link } = await scene({ auto: true });
+      // What it looks like in every frame after `sharp` comes or goes; `hold` stops it halfway.
+      const script = `window.seen = []; window.hold = false;
+        const style = id => getComputedStyle(document.getElementById(id));
+        const look = (isSharp, start) => {
+          const time = performance.now() - start, video = document.getElementById('video');
+          if (window.hold && time > 30) { for (const a of document.getAnimations()) { a.pause(); a.currentTime = 200; } window.hold = false; window.held = true; return; }
+          window.seen.push({ isSharp, time, blur: parseFloat(style('screen').filter.slice(5)) || 0, scene: document.getElementById('scene').hidden ? 0 : +style('scene').opacity,
+            stage: style('stage').visibility === 'hidden' ? 0 : +style('stage').opacity, moved: style('screen').transform !== 'none', picture: !!video.srcObject });
+          if (time < 800) requestAnimationFrame(() => look(isSharp, start));
+        };
+        let was = false;
+        new MutationObserver(() => { const is = document.documentElement.classList.contains('sharp'); if (is !== was) { was = is; look(is, performance.now()); } })
+          .observe(document, { attributes: true, subtree: true, attributeFilter: ['class'] });`;
+      const view = await visit(relay, link, { script });
+      await view.enter();
+      await view.is('live');
+      await sleep(1);
+      const way = async isSharp => (await view.evaluate('window.seen')).filter(look => look.isSharp === isSharp);
+      const near = (looks, time) => looks.reduce((a, b) => Math.abs(b.time - time) < Math.abs(a.time - time) ? b : a);
+      const told = looks => [0, 100, 200, 300, 400, 500].map(time => near(looks, time)).map(l => `${Math.round(l.time)} ms: ${l.blur.toFixed()} px, ${l.scene.toFixed(2)}, ${l.stage.toFixed(2)}`).join(' | ');
+      const there = await way(true);
+      check('in: from soft to sharp in 0.4 s', there.length > 10 && there[0].blur > 20 && near(there, 200).blur > 4 && near(there, 200).blur < 22 && near(there, 480).blur === 0, told(there));
+      check('the words are gone before the picture is clear', near(there, 190).stage === 0 && near(there, 190).scene > .2);
+      check('nothing else is left of what was before', near(there, 480).scene === 0);
+      await mac.do('end()');
+      await view.is('ended', 3);
+      await sleep(1);
+      const back = await way(false);
+      check('out: the last picture gets soft while it fades', back.length > 10 && back[0].blur < 4 && near(back, 200).blur > 4 && near(back, 200).scene < .9 && near(back, 390).picture, told(back));
+      check('then the words', near(back, 250).stage < .1 && near(back, 750).stage === 1);
+      check('nothing moves', ![...there, ...back].some(look => look.moved));
+      check('and the picture is let go of', !near(back, 750).picture);
+      await view.close();
+      if (!shots) return;
+      const next = await scene({ auto: true });
+      const held = await visit(next.relay, next.link, { script });
+      await held.enter('');
+      await held.do('#name', "value = 'Zoe'");
+      await held.evaluate('window.hold = true');
+      await held.click('#form button');
+      const still = async name => { await until(() => held.evaluate('window.held'), 10); await sleep(0.2);
+        const { result } = await held.call('Page.captureScreenshot', { format: 'png' });
+        await writeFile(join(shots, `${name}.png`), Buffer.from(result.data, 'base64')); };
+      await still('halfway-in');
+      await held.evaluate('document.getAnimations().forEach(a => a.play()); window.held = false; window.hold = true');
+      await sleep(0.5);
+      await next.mac.do('end()');
+      await still('halfway-out');
+    },
+
     async 'reconnecting, ending, the next recording'() {
       const { relay, mac, view } = await watching();
       await mac.evaluate('mac.silent = true');
@@ -432,17 +484,17 @@ export function pageSuites({ browser, scratch, chrome, open, check, until, sleep
       const view = await visit(relay, link, { to: strict });
       await view.enter();
       await view.is('live');
-      check('the click to ask permits sound', !await view.evaluate("document.getElementById('video').muted") && !await view.sees('#unmute'));
+      check('the click to ask permits sound', !await view.evaluate("document.getElementById('video').muted"));
       // A page opened anew has no click yet. A reload would inherit it.
       const address = await view.evaluate('location.href');
       await view.call('Page.navigate', { url: 'about:blank' });
       await view.call('Page.navigate', { url: address });
       await sleep(0.5);
       await view.is('live', 15);
-      check('coming back: plays silently and offers sound', !!await until(() => view.sees('#unmute'), 3) && await view.evaluate("(v => v.muted && !v.paused)(document.getElementById('video'))"));
+      check('coming back: plays silently, and the sound button says so', !!await until(() => view.evaluate("(v => v.muted && !v.paused)(document.getElementById('video')) && document.getElementById('mute').getAttribute('aria-pressed') === 'false'"), 3));
       await shoot(view, 'sound-off');
-      await view.click('#unmute');
-      check('Turn sound on', !await view.evaluate("document.getElementById('video').muted") && !await view.sees('#unmute'));
+      await view.click('#mute');
+      check('which turns it on', !await view.evaluate("document.getElementById('video').muted"));
       await view.close();
       await strict.close();
 
@@ -615,20 +667,24 @@ export function pageSuites({ browser, scratch, chrome, open, check, until, sleep
     },
 
     async 'a shaky connection'() {
-      const { view } = await watching({}, { script: `window.stuck = window.missing = 0; const { getStats } = RTCPeerConnection.prototype;
+      const { view } = await watching({}, { script: `window.stuck = window.freezes = window.missing = 0; const { getStats } = RTCPeerConnection.prototype;
+        const { requestVideoFrameCallback } = HTMLVideoElement.prototype;
+        HTMLVideoElement.prototype.requestVideoFrameCallback = function (f) { return requestVideoFrameCallback.call(this, (now, picture) => {
+          if (this.id === 'video' && stuck > 0 && picture.receiveTime) { stuck--; picture = { ...picture, rtpTimestamp: picture.rtpTimestamp, width: picture.width, height: picture.height, receiveTime: picture.receiveTime + 300 }; }
+          f(now, picture); }); };
         RTCPeerConnection.prototype.getStats = async function () { const all = new Map(await getStats.call(this));
-          for (const [id, s] of all) if (s.type === 'inbound-rtp' && s.kind === 'video') all.set(id, { ...s, freezeCount: (s.freezeCount ?? 0) + stuck, nackCount: (s.nackCount ?? 0) + missing });
+          for (const [id, s] of all) if (s.type === 'inbound-rtp' && s.kind === 'video') all.set(id, { ...s, freezeCount: (s.freezeCount ?? 0) + freezes, nackCount: (s.nackCount ?? 0) + missing });
           return all; };` });
       const target = kind => view.evaluate(`peers.at(-1).getReceivers().find(r => r.track.kind === '${kind}').jitterBufferTarget`);
       await sleep(3);
       check('no buffer, whatever an older app says', await target('audio') === 0 && !await view.sees('#quality'));
-      await view.evaluate('stuck += 3');
+      await view.evaluate('freezes += 3, missing += 3');
       await sleep(4);
-      check('stuck, but nothing was missing: none', await target('audio') === 0);
-      await view.evaluate('stuck++, missing++');
+      check('few pictures, and some sent again, but none late: none', await target('audio') === 0);
+      await view.evaluate('stuck = 1');
       await sleep(3);
       check('stuck once: none', await target('audio') === 0);
-      await view.evaluate('stuck++, missing++');
+      await view.evaluate('stuck = 1');
       check('twice: 3 s', !!await until(async () => await target('audio') === 3000, 5));
       const seen = await view.evaluate(`(async () => { const all = []; let last;
         for (const end = performance.now() + 90000; performance.now() < end; await new Promise(r => setTimeout(r, 500))) {

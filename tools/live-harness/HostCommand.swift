@@ -105,6 +105,9 @@ enum HostCommand {
             switch words.first {
             case "pause": engine.pause()
             case "resume": engine.resume()
+            // The broadcast only; the recording goes on.
+            case "hold": session.setPaused(true)
+            case "release": session.setPaused(false)
             case "allow": waiting.map { session.allow($0.visitor, always: words.last == "always") }
             case "forget": session.forget(account: words.last ?? "")
             case "deny": waiting.map { session.deny($0.visitor) }

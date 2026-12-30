@@ -27,7 +27,7 @@ page's, tasteful transitions, blur, all of it cheap to run.
 | Discord | Verified by the Mac, shown with a mark |
 | Remembering | *Always allow*, only for verified Discord users, on all their devices and both links. Typed names always ask |
 | Telling the streamer | A small card with name, mark, Allow and Deny, designed to be left out of the recording; does not take the keyboard |
-| Transition | The dot opens like an aperture onto the stills; the blur melts into the sharp picture; the dot becomes the LIVE badge |
+| Transition | Since 2026-12-30 a quiet one, see *Transition* below. Before: the dot opened like an aperture and flew into the LIVE badge |
 | Controls | A tap toggles them; they also leave after 4 s without input while playing. They stay while paused |
 | Rewind | The last 2 minutes, kept in the viewer's browser |
 | Realtime/Quality | No switch: automatic |
@@ -44,7 +44,8 @@ Chosen without asking:
 - No Discord picture: only the name is used. The badge shows its first letter.
 - Kick also ends *Always allow*, and blocks for the rest of the recording.
 - Rewind is hidden where the browser cannot do it; pause and live remain.
-- A visitor who is let in without a click gets the picture silently and *Turn sound on*.
+- A visitor who is let in without a click gets the picture silently; the sound button in the bar shows that and turns it on. (A separate
+  *Turn sound on* button was removed on 2026-12-30.)
 
 ## Protocol
 
@@ -128,12 +129,32 @@ stills while nobody is at the door.
 - To be proven first, in Chrome, Safari and Firefox: encoded transforms into Media Source
   (`ManagedMediaSource` on iPhone); otherwise `MediaRecorder`. Needs regular keyframes, so
   check what a viewer asking for them costs the others.
-- Automatic buffering: starts in realtime, goes to the 3 s goal after repeated freezes within
+- Automatic buffering: starts in realtime, goes to the 3 s goal after two stuck pictures within
   20 s, and comes back after 60 s without trouble, with twice the wait after each relapse.
+
+  Stuck is a picture that arrives 200 ms later than the time since the one before allows, by
+  the Mac's stamps. The browsers' own count of freezes is no use: it includes every moment the
+  screen stands still, and pauses of the broadcast.
+
+## Transition
+
+Interviewed on 2026-12-30: the aperture and the flying dot were too much of a show.
+
+| Topic | Decision |
+|---|---|
+| To the video | Comes into focus: from 26 px of blur to sharp in 0.4 s while the dark screen fades. No movement |
+| Logo and words | Gone within 0.15 s, before the picture is clear |
+| Flying dot | Removed; the LIVE badge comes with the other controls |
+| Blurred stills at the door | Fade in, 0.4 s |
+| Back to the dark, when it ends or is lost for good | Out of focus again, on the last picture; the words follow after 0.3 s |
+| Waiting | The dot neither pulses nor glows. The thin line and the slow background stay |
+| Reduced motion | Fades only, no blur |
+
+A paused broadcast and a short loss of connection keep the picture and its overlay, as before.
 
 ## Looks
 
-- One WebGL canvas for background, aperture and blurred stills; at half resolution, 30 fps, and
+- One WebGL canvas for background and blurred stills; at half resolution, 30 fps, and
   stopped once the sharp picture is on and nothing moves. CSS fallback without WebGL.
 - Controls only animate `transform` and `opacity`. `backdrop-filter` only on small surfaces.
 - States without a picture (offline, denied, ended, …) use the same screen and wording as now.
