@@ -75,6 +75,12 @@ stills while nobody is at the door.
   the name, and revokes the token at once. Nothing from Discord is kept but these two.
 - The verification belongs to the visitor's key, so a reload does not log in again. With a new
   Mac or link the page goes through Discord with `prompt=none`, which normally shows nothing.
+- Since 2026-12-30 the Mac's side exists (`LiveDiscord.swift`), tested against a stand-in. To
+  switch it on: the client id in `docs/live/discord.js` and `LiveDiscord.clientID` (a unit test
+  compares them), what Discord learns in `docs/privacy/index.html`, and one login for real.
+- Discord comes first in the box, the typed name below it.
+- Whoever was never let in through a link gets the box with the name again after a reload, even
+  if the Mac still has them waiting. The new name replaces the old one there.
 - To be proven first: whether `none` works for a page's redirect without Discord's *Public
   Client* setting, and what `prompt=none` does for someone who has never agreed.
 - Without a client id in `docs/live/discord.js` and in the app, the button is not shown.

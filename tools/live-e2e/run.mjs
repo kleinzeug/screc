@@ -1006,16 +1006,18 @@ const joint = {
 
   // What the app encodes, not Chrome: other headers, numbers and keyframes.
   async 'rewinding what the app sends'() {
-    const { relay, host, link } = await scene(['--beeps']);
+    const { relay, host } = await scene(['--beeps']);
     host.admits = false;
-    const view = await visit(relay, link);
+    const view = await visit(relay, host.permanent);  // the other one does not ask
     await view.is('door');
     check('its stills open the page', !!await until(() => view.has('opened'), 6));
     await view.enter();
     await view.is('waiting');
     await view.reload();
     await sleep(0.4);
-    check('reloaded while waiting: still waits, on the stills', await view.is('waiting', 10) && !!await until(() => view.has('opened'), 6));
+    check('reloaded while waiting: the name again, on the stills', await view.is('door', 10) && !!await until(() => view.has('opened'), 6));
+    await view.enter('Zoe W.');
+    check('the Mac has them once, with the new name', await view.is('waiting') && !!await until(() => host.status.waiting.length === 1 && host.status.waiting_names?.[0] === 'Zoe W.', 3), JSON.stringify(host.status.waiting_names));
     host.send(`allow ${host.status.waiting[0]}`);
     await view.is('live');
     await sleep(24);

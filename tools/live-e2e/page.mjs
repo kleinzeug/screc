@@ -72,7 +72,7 @@ export function pageSuites({ browser, scratch, chrome, open, check, until, sleep
       await page.click('#name');
       await page.evaluate("document.getElementById('name').select()");
       if (name) await page.call('Input.insertText', { text: name });
-      await page.click('#form button');
+      await page.click('#submit');
     };
     return page;
   }
@@ -283,7 +283,7 @@ export function pageSuites({ browser, scratch, chrome, open, check, until, sleep
       await held.enter('');
       await held.do('#name', "value = 'Zoe'");
       await held.evaluate('window.hold = true');
-      await held.click('#form button');
+      await held.click('#submit');
       const still = async name => { await until(() => held.evaluate('window.held'), 10); await sleep(0.2);
         const { result } = await held.call('Page.captureScreenshot', { format: 'png' });
         await writeFile(join(shots, `${name}.png`), Buffer.from(result.data, 'base64')); };
@@ -429,7 +429,19 @@ export function pageSuites({ browser, scratch, chrome, open, check, until, sleep
       const asks = await mac.heard('ask');
       await slow.reload();
       await sleep(0.4);
-      check('reloaded while waiting: waits on, without asking again', await slow.is('waiting', 10) && await mac.heard('ask') === asks);
+      check('never let in, reloaded: the name again, as it was', await slow.is('door', 10) && !!await until(() => slow.sees('#name'), 5)
+        && await slow.evaluate("document.getElementById('name').value") === 'Kim' && await mac.heard('ask') === asks);
+      await slow.enter('Kim Berg');
+      check('and with another one', await slow.is('waiting') && (await mac.in('waiting')).length === 1 && (await mac.in('waiting'))[0].name === 'Kim Berg');
+      await mac.letIn();
+      await slow.is('live');
+      const address = await slow.evaluate('location.href'), before = await mac.heard('ask');
+      await slow.call('Page.navigate', { url: 'about:blank' });
+      await sleep(0.5);
+      await mac.evaluate("(v => { v.isAdmitted = false; v.state = 'waiting'; })([...mac.visitors.values()].at(-1))");
+      await slow.call('Page.navigate', { url: address });
+      await sleep(0.4);
+      check('let in once: waits on without a question', await slow.is('waiting', 10) && await mac.heard('ask') === before);
     },
 
     async 'no relay, no direct connection'() {
@@ -703,6 +715,8 @@ export function pageSuites({ browser, scratch, chrome, open, check, until, sleep
       const { asked, answers } = await playDiscord(view, (state, n) => `code=good-${n}&state=${state}`);
       await view.is('door');
       await until(() => view.sees('#discord'), 5, 'no button');
+      const tops = await view.evaluate("['discord', 'or', 'name', 'submit'].map(id => document.getElementById(id).getBoundingClientRect().top)");
+      check('Discord first, below it the name', tops.every((top, n) => !n || top > tops[n - 1]), tops.map(Math.round).join());
       await sleep(1);
       await shoot(view, 'discord');
       await view.click('#discord');

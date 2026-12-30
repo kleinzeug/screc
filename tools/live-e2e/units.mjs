@@ -1,8 +1,11 @@
 // The parts of rewinding that need no browser: node --test tools/live-e2e/units.mjs
 import assert from 'node:assert/strict';
+import { createECDH } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { fragment, header, numberLength, numberOf, picture, units } from '../../docs/live/mp4.js';
 import { limits, Tape } from '../../docs/live/tape.js';
+import { clientId, verifierFor } from '../../docs/live/discord.js';
 import { Arrivals, Patience } from '../../docs/live/quality.js';
 
 // Writes numbers bit by bit, as in H.264.
@@ -161,4 +164,12 @@ test('patience: buffers after repeated freezes, and doubles the wait', () => {
   assert.equal(run(20, [10, 12]), true);
   assert.equal(run(100), true);
   assert.equal(run(30), false);
+});
+
+test('Discord: the same application and verifier as in the app', async () => {
+  const read = path => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
+  assert.equal(read('screc/Live/LiveDiscord.swift').match(/static let clientID = "(.*)"/)[1], clientId);
+  const key = byte => { const pair = createECDH('prime256v1'); pair.setPrivateKey(Buffer.alloc(32, byte)); return new Uint8Array(pair.getPublicKey()); };
+  const verifier = await verifierFor(key(1), key(2), Buffer.alloc(16, 7).toString('base64url'));
+  assert.ok(read('screcTests/LiveDiscordTests.swift').includes(`"${verifier}"`), verifier);
 });

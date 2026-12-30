@@ -41,6 +41,7 @@ export class Session {
   onNotice = () => {};
   onStill = () => {};      // { width, height, pixels }: of the real picture, and 32 × 18 in RGB565
   onLoginFailed = () => {};
+  mustAsk = false;         // even if the Mac still has them waiting under the last name
   sendsStills = false;     // whether the Mac shows any before it lets somebody in
 
   #link; #secrets; #identity; #down;
@@ -50,6 +51,7 @@ export class Session {
   #proof = null;         // from the Mac, for the next hello: shows that this is no replay
   #greeting = null;      // the sealed hello, the same for every relay
   #wish = null;          // { name } or { discord }, once the visitor has asked
+  #hasAsked = false;     // during this visit
   #isAsking = false;     // what was sent last, for a repetition
   #still = 0;            // number of the last one
   #answer = null;        // { nonce, wire }
@@ -64,6 +66,8 @@ export class Session {
     session.#secrets = await deriveSecrets(link.secret);
     session.saved = await Identities.load(session.#secrets.up);
     session.#identity = session.saved.identity;
+    // Whoever was never let in may have to give another name.
+    session.mustAsk = !session.saved.wasLetIn;
     const key = session.key = await exportPublic(session.#identity.publicKey);
     session.host = link.host;
     session.#down = await session.#secrets.down(key);
@@ -81,6 +85,7 @@ export class Session {
   // It stands until the page is closed, also for the next recording.
   ask(wish) {
     this.#wish = wish;
+    this.#hasAsked = true;
     if (wish.name !== undefined) {
       this.name = wish.name;
       this.isVerified = false;
@@ -113,7 +118,7 @@ export class Session {
     this.saved.name = this.name;
     this.saved.isVerified = this.isVerified;
     return Identities.save(this.#secrets.up,
-      { identity: this.#identity, name: this.name, isVerified: this.isVerified });
+      { identity: this.#identity, name: this.name, isVerified: this.isVerified, wasLetIn: this.saved.wasLetIn });
   }
 
   #set(state) {
@@ -240,6 +245,11 @@ export class Session {
         break;
       case 'wait':
         this.#putOff(message.hn);
+        if (this.mustAsk && !this.#hasAsked && typeof message.name !== 'string') {
+          this.#set('door');
+          this.#remind();
+          break;
+        }
         // Its code is used up. Another recording takes another login.
         if (this.#wish?.discord) this.#wish = null;
         if (typeof message.name === 'string') {
@@ -347,6 +357,7 @@ export class Session {
         clearTimeout(this.#watchdog);
         clearTimeout(this.#timer);
         this.#wasLive = true;
+        if (!this.saved.wasLetIn) { this.saved.wasLetIn = true; this.keep(); }
         this.#set('live');
         this.#hangUp();
         break;
@@ -499,7 +510,7 @@ export const Identities = {
       const saved = await done((await this.store('readonly')).get(id));
       if (saved) return saved;
     } catch { /* some private windows have no store: then it is good for this visit */ }
-    return { identity: await createIdentity(), name: '', isVerified: false };
+    return { identity: await createIdentity(), name: '', isVerified: false, wasLetIn: false };
   },
   async save(id, entry) {
     try { await done((await this.store('readwrite')).put(entry, id)); } catch { /* as above */ }

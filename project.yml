@@ -1,5 +1,6 @@
 name: screc
 options:
+  preGenCommand: tools/version.sh --write
   createIntermediateGroups: true
   deploymentTarget:
     macOS: "15.0"
@@ -12,7 +13,8 @@ configs:
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    MARKETING_VERSION: 1.0.0
+    # Only without git: tools/version.sh takes the version from the last tag.
+    MARKETING_VERSION: 1.1.0
     CURRENT_PROJECT_VERSION: 1
 packages:
   KeyboardShortcuts:
@@ -45,6 +47,10 @@ targets:
     scheme:
       testTargets:
         - screcTests
+      preActions:
+        - name: Version from git
+          settingsTarget: screc
+          script: '"$SRCROOT/tools/version.sh" --write'
     # NOTE: versions are NOT patched into Info.plist by a build phase. Xcode's
     # ProcessInfoPlistFile step can run AFTER script phases (it does for the
     # AppStore configuration and does not for Debug), so a post-build edit is
@@ -53,8 +59,9 @@ targets:
     # from build settings instead, which that step consumes as its input:
     #   MARKETING_VERSION      → CFBundleShortVersionString
     #   CURRENT_PROJECT_VERSION → CFBundleVersion
-    # tools/release.sh and the archive command in docs/RELEASING.md pass both
-    # explicitly (git-derived version, UTC-timestamp build number).
+    # The first is written into Config/version.xcconfig by tools/version.sh, before
+    # every build. tools/release.sh and the archive command in docs/RELEASING.md pass
+    # both explicitly (git-derived version, UTC-timestamp build number).
     settings:
       base:
         # Anchored to the owned domain screc.app; fixed forever (TCC grants
@@ -146,6 +153,7 @@ targets:
       - path: screc/Live/RTCPeer.swift
       - path: screc/Live/LiveStills.swift
       - path: screc/Live/RouterPort.swift
+      - path: screc/Live/LiveDiscord.swift
       - path: screc/Live/LiveStore.swift
       - path: screc/Live/LiveName.swift
       - path: screc/Live/LiveSession.swift

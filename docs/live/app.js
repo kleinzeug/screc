@@ -151,15 +151,17 @@ async function atDoor(mine) {
   fillCard(isWrong
     ? { title: 'That did not work', text: 'Discord has not confirmed who you are. Try again, or enter your name.', isWrong }
     : { title: 'Who is watching?', text: 'They see your name and decide.' });
+  const canLogIn = isAvailable();
   $('form').hidden = false;
   setBusy(false);
   $('code').hidden = true;
-  $('discord').hidden = $('or').hidden = !isAvailable();
-  if (matchMedia('(pointer: fine)').matches) $('name').focus({ preventScroll: true });
+  $('discord').hidden = $('or').hidden = !canLogIn;
+  $('submit').classList.toggle('primary', !canLogIn);
+  if (!canLogIn && matchMedia('(pointer: fine)').matches) $('name').focus({ preventScroll: true });
 }
 
 function setBusy(isBusy) {
-  const button = $('form').querySelector('button');
+  const button = $('submit');
   button.disabled = isBusy;
   button.textContent = isBusy ? 'Asking…' : 'Ask to watch';
 }
@@ -240,6 +242,7 @@ async function main() {
   session = await Session.create(link);
   session.name = session.saved.name;
   session.isVerified = session.saved.isVerified === true;
+  if (login) session.mustAsk = true;
   player = new Player(session);
   $('code-tiles').replaceChildren(...[...session.code].map(letter => {
     const tile = document.createElement('span');

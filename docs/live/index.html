@@ -45,14 +45,14 @@
     <h2 id="card-title"></h2>
     <p id="card-text"></p>
     <form id="form">
-      <label class="unseen" for="name">Your name</label>
-      <input id="name" maxlength="40" autocomplete="name" autocapitalize="words" spellcheck="false" placeholder="Your name" enterkeyhint="go">
-      <button class="btn primary" type="submit">Ask to watch</button>
-      <div id="or" hidden><span>or</span></div>
       <button class="btn" id="discord" type="button" hidden>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.3 5.3A17 17 0 0 0 15.1 4l-.5 1.100a15.6 15.6 0 0 0-5.2 0L8.9 4a17 17 0 0 0-4.2 1.300C2 9.3 1.3 13.2 1.6 17a17 17 0 0 0 5.2 2.600l1.1-1.800c-.6-.2-1.2-.5-1.7-.8l.4-.3a12.1 12.1 0 0 0 10.8 0l.4.3c-.5.3-1.1.6-1.7.8l1.1 1.800a17 17 0 0 0 5.2-2.600c.4-4.4-.8-8.3-3.1-11.700zM8.6 14.700c-1 0-1.9-1-1.9-2.100s.8-2.1 1.9-2.1 1.9 1 1.9 2.1-.8 2.1-1.9 2.100zm6.8 0c-1 0-1.9-1-1.9-2.100s.8-2.1 1.9-2.1 1.9 1 1.9 2.1-.8 2.1-1.9 2.100z"/></svg>
         Log in with Discord
       </button>
+      <div id="or" hidden><span>or without an account</span></div>
+      <label class="unseen" for="name">Your name</label>
+      <input id="name" maxlength="40" autocomplete="name" autocapitalize="words" spellcheck="false" placeholder="Your name" enterkeyhint="go">
+      <button class="btn primary" id="submit" type="submit">Ask to watch</button>
     </form>
     <div id="code" hidden>
       <p class="code" id="code-tiles"></p>

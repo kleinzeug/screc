@@ -76,7 +76,7 @@ try {
 
   await call('browsingContext.navigate', { context, url: `http://127.0.0.1:${relay.port}/live/index.html#${link.split('#')[1]}`, wait: 'complete' });
   check('ready', await is('ready'), await evaluate('navigator.userAgent.match(/Firefox.*/)[0]'));
-  await evaluate("document.querySelector('#form button').click()");
+  await evaluate("document.querySelector('#submit').click()");
   check('plays', await is('live'), await evaluate('document.body.dataset.state'));
   // Reads the number in each picture, as the other tests do.
   await evaluate(`import('/e2e/probe.js').then(({ observe }) => {

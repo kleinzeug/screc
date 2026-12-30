@@ -154,6 +154,9 @@ final class LiveController: ObservableObject {
             format: .init(
                 fps: config.maxFPS, bitrate: config.encodedVideoBitrate,
                 gains: gains, audioChannels: config.audioChannels))
+        if let discord = LiveDiscord.current {
+            configuration.verify = { await discord.account(of: $0, visitor: $1, host: $2) }
+        }
         if let turn = store.contents.turn {
             configuration.servers.turn = .init(host: turn.host, port: turn.port,
                                                user: turn.user, password: turn.password)
